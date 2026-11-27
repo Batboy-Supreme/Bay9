@@ -1,0 +1,32 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net11.0-windows</TargetFramework>
+    <UseWindowsForms>true</UseWindowsForms>
+    <ApplicationIcon>mw5_icon.ico</ApplicationIcon>
+    <AssemblyName>Bay9</AssemblyName>
+    <RootNamespace>MW5ModScanner</RootNamespace>
+    <Version>1.0.0</Version>
+    <Authors>Batboy Supreme</Authors>
+    <Copyright>Copyright (c) 2026 Batboy Supreme</Copyright>
+    <Product>Bay9 - MW5 Mod Scanner &amp; Native Save Editor</Product>
+    <Description>Offline UE4.26 .pak Mod Scanner, Tooltip Decoder, and Surgical Save Editor for MechWarrior 5: Mercenaries</Description>
+    <DebugType>none</DebugType>
+    <DebugSymbols>false</DebugSymbols>
+    <Deterministic>true</Deterministic>
+    <PathMap>$(MSBuildProjectDirectory)=/src</PathMap>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <PublishSingleFile>true</PublishSingleFile>
+    <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <EmbeddedResource Include="mw5_decoder.html" LogicalName="MW5ModScanner.mw5_decoder.html" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="CUE4Parse" Version="1.1.1" />
+    <PackageReference Include="Newtonsoft.Json" Version="13.0.3" />
+  </ItemGroup>
+</Project>
