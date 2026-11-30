@@ -891,7 +891,8 @@ internal static class Mw5SaveService
                 }
             }
 
-            // Skip Star System Market Mechs for sale (MarketLoadout / BuybackMarketLoadout) - not owned by player!
+            // Issue/bug is: Star System market mechs sit inside MechLoadoutWrappers even though the player does not own them.
+            // Solution is: skip MarketLoadout and BuybackMarketLoadout entries.
             int mltPos = IndexOfAscii(data, "MarketLoadout", blobStart);
             if (mltPos >= blobStart && mltPos < blobEnd) continue;
 
@@ -1017,7 +1018,7 @@ internal static class Mw5SaveService
             }
         }
 
-        // Copy an existing Mech's SkinCustomization StructProperty so the new chassis arrives painted (not bare gray primer)
+        // Copy an existing SkinCustomization block so added mechs arrive painted instead of bare primer
         byte[]? skinPropBytes = ExtractFirstSkinCustomizationProp(orig, mp, insertOffset);
 
         // Build fresh GUID + native ActorSaveData wrapper
@@ -1489,7 +1490,12 @@ internal static class Mw5SaveService
         var pilots = new List<SavePilotDto>();
         int rmStart = IndexOfAscii(data, "/Script/MechWarrior.MWRosterModel\0", 0);
         if (rmStart < 0) return pilots;
-        int rmEnd = IndexOfAscii(data, "/Script/MechWarrior.MWToiModel\0", rmStart);
+        int rosterStart = IndexOfAscii(data, "PilotRoster\0", rmStart);
+        if (rosterStart > rmStart) rmStart = rosterStart;
+        // Issue/bug is: PilotsForHire sits right after PilotRoster and caused recruiting-center pilots to show up in the hired roster.
+        // Solution is: stop parsing at PilotsForHire so only hired pilots are loaded.
+        int rmEnd = IndexOfAscii(data, "PilotsForHire\0", rmStart);
+        if (rmEnd < rmStart) rmEnd = IndexOfAscii(data, "/Script/MechWarrior.MWToiModel\0", rmStart);
         if (rmEnd < rmStart) rmEnd = Math.Min(data.Length, rmStart + 128000);
 
         int searchPos = rmStart;
@@ -1533,11 +1539,12 @@ internal static class Mw5SaveService
 
     private static string ExtractPilotNameBefore(byte[] data, int winStart, int winEnd, int idx)
     {
-        // 1. Check Callsign TextProperty literal string
+        // Check literal Callsign TextProperty first for custom and hired pilots
         int csPos = LastIndexOfAscii(data, "Callsign\0", winStart, winEnd);
+        string? personaKeyName = null;
         if (csPos >= winStart)
         {
-            int scanEnd = Math.Min(winEnd, csPos + 220);
+            int scanEnd = Math.Min(winEnd, csPos + 240);
             int tp = IndexOfAscii(data, "TextProperty\0", csPos);
             if (tp >= csPos && tp < scanEnd)
             {
@@ -1546,12 +1553,11 @@ internal static class Mw5SaveService
                 {
                     ulong sz = BitConverter.ToUInt64(data, q); q += 8 + 1;
                     int tEnd = Math.Min(scanEnd, q + (int)sz);
-                    // Extract last printable ASCII FString inside the TextProperty payload (skipping Persona_ keys)
                     string? best = null;
                     for (int cur = q; cur < tEnd - 5; cur++)
                     {
                         int flen = BitConverter.ToInt32(data, cur);
-                        if (flen >= 3 && flen <= 40 && cur + 4 + flen <= tEnd && data[cur + 4 + flen - 1] == 0)
+                        if (flen >= 3 && flen <= 64 && cur + 4 + flen <= tEnd && data[cur + 4 + flen - 1] == 0)
                         {
                             bool ok = true;
                             for (int j = 0; j < flen - 1; j++)
@@ -1562,7 +1568,16 @@ internal static class Mw5SaveService
                             if (ok)
                             {
                                 string s = Encoding.ASCII.GetString(data, cur + 4, flen - 1).Trim();
-                                if (!string.IsNullOrWhiteSpace(s) && !s.StartsWith("Persona_", StringComparison.OrdinalIgnoreCase) && !s.Contains("_Callsign", StringComparison.OrdinalIgnoreCase))
+                                if (s.StartsWith("Persona_Character_", StringComparison.OrdinalIgnoreCase))
+                                {
+                                    // Issue/bug is: story pilot callsigns come through as Persona_Character_<Name>_Callsign.
+                                    // Solution is: strip the prefix/suffix and format the actual pilot name.
+                                    string body = s["Persona_Character_".Length..];
+                                    int under = body.IndexOf('_');
+                                    if (under > 0) body = body[..under];
+                                    if (!string.IsNullOrWhiteSpace(body)) personaKeyName = FormatFactionDisplayName(body);
+                                }
+                                else if (!string.IsNullOrWhiteSpace(s) && !s.StartsWith("Persona_", StringComparison.OrdinalIgnoreCase) && !s.Contains("_Callsign", StringComparison.OrdinalIgnoreCase) && !s.Contains("DialogueVoice", StringComparison.OrdinalIgnoreCase))
                                 {
                                     best = s;
                                 }
@@ -1574,19 +1589,58 @@ internal static class Mw5SaveService
             }
         }
 
-        // 2. Fallback to PrimaryAssetName (e.g., LeonFreeman for story pilots)
-        int pan = LastIndexOfAscii(data, "PrimaryAssetName\0", winStart, winEnd);
-        if (pan >= winStart)
+        if (!string.IsNullOrWhiteSpace(personaKeyName)) return personaKeyName;
+
+        // Issue/bug is: falling back to DialogueVoiceAssetId labeled story pilots as Male_Ally_4.
+        // Solution is: read PortraitAssetId -> PrimaryAssetName instead.
+        int portPos = LastIndexOfAscii(data, "PortraitAssetId\0", winStart, winEnd);
+        if (portPos >= winStart)
         {
-            int q = pan + "PrimaryAssetName\0".Length;
-            string qType = ReadFString(data, ref q);
-            if (qType == "NameProperty" && q + 9 < winEnd)
+            int portEnd = Math.Min(winEnd, portPos + 360);
+            int pan = IndexOfAscii(data, "PrimaryAssetName\0", portPos);
+            if (pan >= portPos && pan < portEnd)
             {
-                q += 9;
-                string assetName = ReadFString(data, ref q);
-                if (!string.IsNullOrWhiteSpace(assetName) && !assetName.Equals("None", StringComparison.OrdinalIgnoreCase))
+                int q = pan + "PrimaryAssetName\0".Length;
+                if (ReadFString(data, ref q) == "NameProperty" && q + 9 < portEnd)
                 {
-                    return FormatFactionDisplayName(assetName);
+                    q += 9;
+                    string assetName = ReadFString(data, ref q);
+                    if (!string.IsNullOrWhiteSpace(assetName) && !assetName.Equals("None", StringComparison.OrdinalIgnoreCase))
+                    {
+                        return FormatFactionDisplayName(assetName);
+                    }
+                }
+            }
+        }
+
+        // Fallback to literal FullName TextProperty if present
+        int fnPos = LastIndexOfAscii(data, "FullName\0", winStart, winEnd);
+        if (fnPos >= winStart)
+        {
+            int scanEnd = Math.Min(winEnd, fnPos + 220);
+            int tp = IndexOfAscii(data, "TextProperty\0", fnPos);
+            if (tp >= fnPos && tp < scanEnd)
+            {
+                int q = tp + "TextProperty\0".Length;
+                if (q + 9 < scanEnd)
+                {
+                    ulong sz = BitConverter.ToUInt64(data, q); q += 8 + 1;
+                    int tEnd = Math.Min(scanEnd, q + (int)sz);
+                    for (int cur = q; cur < tEnd - 5; cur++)
+                    {
+                        int flen = BitConverter.ToInt32(data, cur);
+                        if (flen >= 3 && flen <= 48 && cur + 4 + flen <= tEnd && data[cur + 4 + flen - 1] == 0)
+                        {
+                            bool ok = true;
+                            for (int j = 0; j < flen - 1; j++) { byte b = data[cur + 4 + j]; if (b < 32 || b > 126) { ok = false; break; } }
+                            if (ok)
+                            {
+                                string s = Encoding.ASCII.GetString(data, cur + 4, flen - 1).Trim();
+                                if (!string.IsNullOrWhiteSpace(s) && !s.StartsWith("Persona_", StringComparison.OrdinalIgnoreCase) && !Regex.IsMatch(s, "^[0-9A-Fa-f]{16,}$"))
+                                    return s;
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -1666,7 +1720,12 @@ internal static class Mw5SaveService
 
         int rmStart = IndexOfAscii(output, "/Script/MechWarrior.MWRosterModel\0", 0);
         if (rmStart < 0) return;
-        int rmEnd = IndexOfAscii(output, "/Script/MechWarrior.MWToiModel\0", rmStart);
+        int rosterStart = IndexOfAscii(output, "PilotRoster\0", rmStart);
+        if (rosterStart > rmStart) rmStart = rosterStart;
+        // Issue/bug is: unbounded patching could walk into PilotsForHire recruiting entries.
+        // Solution is: cap the patch range before PilotsForHire.
+        int rmEnd = IndexOfAscii(output, "PilotsForHire\0", rmStart);
+        if (rmEnd < rmStart) rmEnd = IndexOfAscii(output, "/Script/MechWarrior.MWToiModel\0", rmStart);
         if (rmEnd < rmStart) rmEnd = Math.Min(output.Length, rmStart + 128000);
 
         int searchPos = rmStart;
@@ -1809,7 +1868,7 @@ internal static class Mw5SaveService
         int elemStart = tp;
         int elemEnd = elemStart + (int)oldInnerSize;
 
-        // Always preserve existing MechroleTrait_* entries so we never wipe default role traits!
+        // Keep existing MechroleTrait_* entries so default role traits stay intact
         var (_, existing) = ParseCantinaState(orig);
         var finalList = new List<string>();
         foreach (string ex in existing)
@@ -2360,6 +2419,7 @@ internal static class Program
     private static ScanProgressState CurrentScan = new();
     private static readonly ManualResetEventSlim ShutdownEvent = new(false);
     private static long LastHeartbeatTicks = DateTime.UtcNow.Ticks;
+    private static int ActiveSseClients = 0;
     private static volatile bool HasSeenClient = false;
 
     private static readonly string[] SkipPathFragments =
@@ -2419,7 +2479,9 @@ internal static class Program
     private static int RunLocalAppServer()
     {
         Console.WriteLine("======================================================");
-        Console.WriteLine("  MW5ModScanner & Native Save Editor (.NET 11)");
+        // Issue/bug is: console startup banner still showed the old MW5ModScanner name.
+        // Solution is: display Bay9 in the startup banner.
+        Console.WriteLine("  Bay9 - MW5 Mod Scanner & Native Save Editor (.NET 11)");
         Console.WriteLine("======================================================");
 
         byte[]? embeddedHtml = LoadEmbeddedHtmlBytes();
@@ -2427,7 +2489,9 @@ internal static class Program
         if (embeddedHtml == null && uiPath == null)
         {
             System.Windows.Forms.MessageBox.Show(
-                "Could not find mw5_decoder.html embedded or next to MW5ModScanner.exe.",
+                // Issue/bug is: missing-UI error message still referenced MW5ModScanner.exe.
+                // Solution is: reference Bay9.exe.
+                "Could not find mw5_decoder.html embedded or next to Bay9.exe.",
                 "MW5 Tactical Command",
                 System.Windows.Forms.MessageBoxButtons.OK,
                 System.Windows.Forms.MessageBoxIcon.Error);
@@ -2476,18 +2540,23 @@ internal static class Program
             }
         });
 
-        // Auto-shutdown cleanly when browser app window is closed (20s idle after first ping, unless a scan is running)
+        // Issue/bug is: Edge and Chrome throttle background setInterval heartbeats to 60s, tripping the 20s idle shutdown and causing Failed to fetch.
+        // Solution is: keep the local server alive while any /api/events SSE client stays connected.
         _ = Task.Run(async () =>
         {
             while (!ShutdownEvent.IsSet)
             {
-                await Task.Delay(5000);
+                await Task.Delay(3000);
                 if (!HasSeenClient) continue;
                 bool scanning;
                 lock (ScanLock) { scanning = CurrentScan.Running; }
-                if (scanning) { Interlocked.Exchange(ref LastHeartbeatTicks, DateTime.UtcNow.Ticks); continue; }
+                if (scanning || Volatile.Read(ref ActiveSseClients) > 0)
+                {
+                    Interlocked.Exchange(ref LastHeartbeatTicks, DateTime.UtcNow.Ticks);
+                    continue;
+                }
                 var elapsed = DateTime.UtcNow - new DateTime(Interlocked.Read(ref LastHeartbeatTicks), DateTimeKind.Utc);
-                if (elapsed.TotalSeconds > 20)
+                if (elapsed.TotalSeconds > 15)
                 {
                     ShutdownEvent.Set();
                     break;
@@ -2570,6 +2639,35 @@ internal static class Program
                 HasSeenClient = true;
                 Interlocked.Exchange(ref LastHeartbeatTicks, DateTime.UtcNow.Ticks);
                 WriteJson(ctx.Response, 200, new { ok = true });
+                return;
+            }
+            if (method == "GET" && path == "/api/events")
+            {
+                // Issue/bug is: idle browser tabs stop firing JS heartbeats on time.
+                // Solution is: hold an open SSE stream on /api/events to track active tabs.
+                HasSeenClient = true;
+                Interlocked.Increment(ref ActiveSseClients);
+                try
+                {
+                    ctx.Response.StatusCode = 200;
+                    ctx.Response.ContentType = "text/event-stream; charset=utf-8";
+                    ctx.Response.Headers["Cache-Control"] = "no-cache";
+                    ctx.Response.KeepAlive = true;
+                    byte[] ka = Encoding.UTF8.GetBytes(": keepalive\n\n");
+                    while (!ShutdownEvent.IsSet)
+                    {
+                        ctx.Response.OutputStream.Write(ka, 0, ka.Length);
+                        ctx.Response.OutputStream.Flush();
+                        Interlocked.Exchange(ref LastHeartbeatTicks, DateTime.UtcNow.Ticks);
+                        for (int i = 0; i < 15 && !ShutdownEvent.IsSet; i++) Thread.Sleep(1000);
+                    }
+                }
+                catch { }
+                finally
+                {
+                    Interlocked.Decrement(ref ActiveSseClients);
+                    try { ctx.Response.Close(); } catch { }
+                }
                 return;
             }
             if (method == "GET" && path == "/")
@@ -2658,7 +2756,9 @@ internal static class Program
             if (method == "POST" && path == "/api/save/add-mech")
             {
                 var req = JsonConvert.DeserializeObject<AddMechRequest>(ReadBody(ctx.Request)) ?? throw new InvalidDataException("Invalid add-mech payload.");
-                req.Stripped = true; // Always stripped in Cold Storage so YAML never gets missing-engine Active Bay errors
+                // Issue/bug is: adding full Active Bay mechs bypasses YAML engine spawning and causes missing-engine errors.
+                // Solution is: force stripped Cold Storage adds.
+                req.Stripped = true;
                 var bp = ExtractStockMechBlueprintFromPaks(req);
                 var r = Mw5SaveService.AddStockMechToSave(req.SavePath, bp, preferActiveBay: false);
                 WriteJson(ctx.Response, 200, new
@@ -2911,7 +3011,7 @@ internal static class Program
                     }
                 }
 
-                // Retain existing entries for unchanged mods (automatically drops removed or modified mods)
+                // Keep cached entries for unchanged mods and drop removed or modified ones
                 foreach (var e in savedEntries)
                 {
                     if (unchangedLabels.Contains(e.SourceMod) && currentLabels.Contains(e.SourceMod))
@@ -3092,7 +3192,7 @@ internal static class Program
             catch { }
         }
 
-        return new { appVersion = "Bay9 v1.0 (MW5 Mod Scanner + Native Save Editor)", hasCachedCatalog = hasCached, cachedCount, cachedAt, platforms };
+        return new { appVersion = "Bay9 v1.0.1 (MW5 Mod Scanner + Native Save Editor)", hasCachedCatalog = hasCached, cachedCount, cachedAt, platforms };
     }
 
     private static string? OpenWindowsFolderDialog(string title, string initialPath)
@@ -3182,7 +3282,9 @@ internal static class Program
         bool incremental = args.Any(a => a.Equals("--delta", StringComparison.OrdinalIgnoreCase));
         string? inputRoot = args.FirstOrDefault(a => !a.StartsWith("--", StringComparison.Ordinal));
         string mw5Root = NormalizeMw5Root((inputRoot ?? "").Trim().Trim('"'));
-        if (string.IsNullOrWhiteSpace(mw5Root) || !Directory.Exists(mw5Root)) { Console.WriteLine("Usage: MW5ModScanner.exe --cli \"C:\\...\\MW5Mercs\" [--mods-only] [--delta]"); return 1; }
+        // Issue/bug is: CLI usage string still referenced MW5ModScanner.exe.
+        // Solution is: reference Bay9.exe.
+        if (string.IsNullOrWhiteSpace(mw5Root) || !Directory.Exists(mw5Root)) { Console.WriteLine("Usage: Bay9.exe --cli \"C:\\...\\MW5Mercs\" [--mods-only] [--delta]"); return 1; }
         ExecuteScanJob(new ScanRequest { Platform = "CLI", GameDir = mw5Root, ModsDir = Path.Combine(mw5Root, "Mods"), IncludeBasePaks = !modsOnly, Incremental = incremental });
         Console.WriteLine($"Done: {CurrentScan.ItemsFound} items (skipped={CurrentScan.SkippedUnchanged}), warnings={CurrentScan.WarningCount}");
         return string.IsNullOrEmpty(CurrentScan.Error) ? 0 : 1;

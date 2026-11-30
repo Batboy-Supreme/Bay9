@@ -6,7 +6,7 @@
     <ApplicationIcon>mw5_icon.ico</ApplicationIcon>
     <AssemblyName>Bay9</AssemblyName>
     <RootNamespace>MW5ModScanner</RootNamespace>
-    <Version>1.0.0</Version>
+    <Version>1.0.1</Version>
     <Authors>Batboy Supreme</Authors>
     <Copyright>Copyright (c) 2026 Batboy Supreme</Copyright>
     <Product>Bay9 - MW5 Mod Scanner &amp; Native Save Editor</Product>

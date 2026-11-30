@@ -180,7 +180,11 @@
   }
   .cbills-input { background: var(--bg); border: 1px solid var(--border-hi); color: var(--accent); font-family: var(--mono); font-size: 1.15rem; font-weight: 700; padding: 4px 10px; width: 200px; }
 
-  /* Split container: Left = Loaded Save Inventory, Right = Scanned Items Catalog (toggled side-by-side!) */
+  .save-filter-bar { display:flex; align-items:center; gap:8px; flex-wrap:wrap; padding:6px 12px; background:var(--panel-2, var(--panel)); border-bottom:1px solid var(--border); }
+  .save-filter-select { background:var(--bg); color:var(--text); border:1px solid var(--border); border-radius:4px; padding:4px 8px; font-size:0.84rem; max-width:210px; }
+  .save-filter-select:focus { outline:none; border-color:var(--accent); }
+  .save-filter-count { margin-left:auto; font-family:var(--mono); font-size:0.82rem; color:var(--muted); }
+  /* Split container: Left = Loaded Save Inventory, Right = Scanned Items Catalog */
   .split-body {
     flex: 1; display: grid; grid-template-columns: 1fr; min-height: 0; overflow: hidden;
   }
@@ -273,7 +277,8 @@
     color: var(--muted); user-select: none; cursor: pointer;
   }
   thead th:hover { color: var(--text); }
-  thead th .sort-ind { color: var(--accent); margin-left: 3px; }
+  thead th .sort-ind, thead th .ssort-ind { color: var(--accent); margin-left: 3px; }
+  thead th[data-ssort] { cursor: pointer; user-select: none; }
   tbody tr { border-bottom: 1px solid var(--border); cursor: pointer; transition: background 0.15s; }
   tbody tr:hover { background: var(--hover-row); }
   tbody tr.just-added { background: rgba(52, 211, 153, 0.22) !important; }
@@ -521,7 +526,7 @@
           <span class="set-lbl">Personal Notes</span>
           <button type="button" id="exportNotesBtn" class="mw-btn small">Export JSON</button>
         </div>
-        <div style="border-top:1px solid var(--border); padding-top:8px; font-size: 0.81rem; color:var(--muted); font-family:var(--mono); line-height:1.45;">v1.0.0 &copy; 2026 Batboy Supreme<br/>CUE4Parse (Apache 2.0) | Newtonsoft.Json (MIT)</div>
+        <div style="border-top:1px solid var(--border); padding-top:8px; font-size: 0.81rem; color:var(--muted); font-family:var(--mono); line-height:1.45;">v1.0.1 &copy; 2026 Batboy Supreme<br/>CUE4Parse (Apache 2.0) | Newtonsoft.Json (MIT)</div>
       </div>
     </div>
   </header>
@@ -545,12 +550,12 @@
           </div>
           <label class="field-hint">Primary Mods Folder (mod .pak folders)</label>
           <div class="dir-row">
-            <input type="text" id="modsDirInput" placeholder="e.g. ...\MW5Mercs\Mods" />
+            <input type="text" id="modsDirInput" placeholder="Example: ...\MW5Mercs\Mods" />
             <button type="button" id="browseModsBtn" class="mw-btn small">Browse</button>
           </div>
           <label class="field-hint">Optional Secondary / Steam Workshop Folder</label>
           <div class="dir-row">
-            <input type="text" id="extraModsDirInput" placeholder="Optional (e.g. Steam Workshop 784080)" />
+            <input type="text" id="extraModsDirInput" placeholder="Optional (Steam Workshop 784080)" />
             <button type="button" id="browseExtraBtn" class="mw-btn small">Browse</button>
           </div>
           <label class="chk" style="justify-content:flex-start; margin-top:4px;">
@@ -640,7 +645,31 @@
             </div>
             <div class="search-wrap">
               <input type="text" id="saveSearchInput" placeholder="Filter items, mechs, or factions..." />
+              <button type="button" id="saveSearchClear" class="search-clear">&times;</button>
             </div>
+          </div>
+          <div id="saveFilterBar" class="save-filter-bar" style="display:none;">
+            <select id="saveSubtypeFilter" class="save-filter-select" data-tip="Filter loaded save items by subtype or Mechs by weight class">
+              <option value="ALL">All Subtypes</option>
+            </select>
+            <select id="saveTierFilter" class="save-filter-select" data-tip="Filter loaded save weapons by tier (0-6)">
+              <option value="ALL">All Tiers</option>
+            </select>
+            <select id="saveModFilter" class="save-filter-select" data-tip="Filter loaded save items or Mechs by source mod">
+              <option value="ALL">All Source Mods</option>
+            </select>
+            <select id="saveSortKey" class="save-filter-select" data-tip="Choose how to sort loaded save items or Mechs">
+              <option value="name">Sort: In-Game Name</option>
+              <option value="id">Sort: Variable ID</option>
+              <option value="qty">Sort: Quantity</option>
+              <option value="sub">Sort: Subtype</option>
+              <option value="tier">Sort: Weapon Tier</option>
+              <option value="mod">Sort: Source Mod</option>
+              <option value="cat">Sort: Category</option>
+            </select>
+            <button type="button" id="saveSortDirBtn" class="mw-btn small ghost" data-tip="Toggle ascending or descending sort order">▲ Asc</button>
+            <button type="button" id="saveResetFiltersBtn" class="mw-btn small ghost" data-tip="Reset savegame search, filters, and sort order">Reset</button>
+            <span id="saveFilterMatchCount" class="save-filter-count"></span>
           </div>
 
           <div id="saveItemsWrap" class="table-wrap">
@@ -653,10 +682,10 @@
               </colgroup>
               <thead>
                 <tr>
-                  <th data-tip="Exact internal MW5 variable name stored in your save file">Variable Name (Hover)<div class="col-resizer" data-table="saveTable" data-col="0"></div></th>
-                  <th data-tip="In-game display name and source mod">In-Game Name<div class="col-resizer" data-table="saveTable" data-col="1"></div></th>
-                  <th data-tip="Mod-author description or auto-generated stat summary">Description<div class="col-resizer" data-table="saveTable" data-col="2"></div></th>
-                  <th data-tip="Adjust item count (auto-updates) or Delete from save">Quantity &amp; Action</th>
+                  <th data-ssort="id" data-tip="Click to sort by internal MW5 variable name; drag right edge to resize">Variable Name <span class="ssort-ind"></span><div class="col-resizer" data-table="saveTable" data-col="0"></div></th>
+                  <th data-ssort="name" data-tip="Click to sort by in-game display name; drag right edge to resize">In-Game Name <span class="ssort-ind">▲</span><div class="col-resizer" data-table="saveTable" data-col="1"></div></th>
+                  <th data-ssort="sub" data-tip="Click to sort by item subtype; drag right edge to resize">Description <span class="ssort-ind"></span><div class="col-resizer" data-table="saveTable" data-col="2"></div></th>
+                  <th data-ssort="qty" data-tip="Click to sort by item quantity">Quantity &amp; Action <span class="ssort-ind"></span></th>
                 </tr>
               </thead>
               <tbody id="saveTableBody"></tbody>
@@ -688,10 +717,10 @@
               </colgroup>
               <thead>
                 <tr>
-                  <th data-tip="Internal MW5 Mech Data Asset ID stored in your save">Chassis Asset ID<div class="col-resizer" data-table="saveMechsTable" data-col="0"></div></th>
-                  <th data-tip="Active MechBay slot (1 to 9) or Cold Storage">Location<div class="col-resizer" data-table="saveMechsTable" data-col="1"></div></th>
-                  <th data-tip="In-game display name and custom nickname">In-Game / Custom Name<div class="col-resizer" data-table="saveMechsTable" data-col="2"></div></th>
-                  <th data-tip="Source mod detected from your scanned catalog">Source Mod<div class="col-resizer" data-table="saveMechsTable" data-col="3"></div></th>
+                  <th data-ssort="id" data-tip="Click to sort by Chassis Asset ID">Chassis Asset ID <span class="ssort-ind"></span><div class="col-resizer" data-table="saveMechsTable" data-col="0"></div></th>
+                  <th data-ssort="loc" data-tip="Click to sort by Location">Location <span class="ssort-ind"></span><div class="col-resizer" data-table="saveMechsTable" data-col="1"></div></th>
+                  <th data-ssort="name" data-tip="Click to sort by In-Game or Custom Name">In-Game / Custom Name <span class="ssort-ind">▲</span><div class="col-resizer" data-table="saveMechsTable" data-col="2"></div></th>
+                  <th data-ssort="mod" data-tip="Click to sort by Source Mod">Source Mod <span class="ssort-ind"></span><div class="col-resizer" data-table="saveMechsTable" data-col="3"></div></th>
                   <th data-tip="Move between Active MechBay and Cold Storage (keeps gear) or copy YAML command">Actions</th>
                 </tr>
               </thead>
@@ -982,7 +1011,7 @@
     notes: loadJsonStorage(STORAGE.notes, {}), favs: new Set(loadJsonStorage(STORAGE.favs, [])),
     saveLoaded: false, saveDirty: false, savePath: "", saveFileName: "", cbills: 0,
     hasReputation: false, reputation: 0,
-    saveWeapons: [], saveEquipment: [], saveFactions: [], saveMechs: [], savePilots: [], cantinasLocked: true, unlockedTraits: new Set(), cantinaCatalog: [], campaignProgress: null, selectedDlcId: null, activeBayCapacity: 9, mechFilter: "ALL", mechAddTarget: "active", mechAddStripped: false, lastAddedMechId: "", saveTab: "ALL", saveSearch: "",
+    saveWeapons: [], saveEquipment: [], saveFactions: [], saveMechs: [], savePilots: [], cantinasLocked: true, unlockedTraits: new Set(), cantinaCatalog: [], campaignProgress: null, selectedDlcId: null, activeBayCapacity: 9, mechFilter: "ALL", mechAddTarget: "active", mechAddStripped: false, lastAddedMechId: "", saveTab: "ALL", saveSearch: "", saveSubtype: "ALL", saveTier: "ALL", saveMod: "ALL", saveSortKey: "name", saveSortDir: 1,
     lastAddedItemId: ""
   };
 
@@ -1009,7 +1038,7 @@
     writeSavBtn: document.getElementById("writeSavBtn"),
     backupsBtn: document.getElementById("backupsBtn"), cbillsBar: document.getElementById("cbillsBar"), cbillsInput: document.getElementById("cbillsInput"), saveFileMeta: document.getElementById("saveFileMeta"),
     saveCountsLabel: document.getElementById("saveCountsLabel"), saveEditorEmpty: document.getElementById("saveEditorEmpty"), saveEditorActive: document.getElementById("saveEditorActive"),
-    saveSearchInput: document.getElementById("saveSearchInput"), saveTableBody: document.getElementById("saveTableBody"),
+    saveSearchInput: document.getElementById("saveSearchInput"), saveSearchClear: document.getElementById("saveSearchClear"), saveFilterBar: document.getElementById("saveFilterBar"), saveSubtypeFilter: document.getElementById("saveSubtypeFilter"), saveTierFilter: document.getElementById("saveTierFilter"), saveModFilter: document.getElementById("saveModFilter"), saveSortKey: document.getElementById("saveSortKey"), saveSortDirBtn: document.getElementById("saveSortDirBtn"), saveResetFiltersBtn: document.getElementById("saveResetFiltersBtn"), saveFilterMatchCount: document.getElementById("saveFilterMatchCount"), saveTableBody: document.getElementById("saveTableBody"),
     sCntAll: document.getElementById("sCntAll"),
     mw5RunningBanner: document.getElementById("mw5RunningBanner"),
     sCntMechs: document.getElementById("sCntMechs"),
@@ -1134,7 +1163,7 @@
   els.fontSelect.addEventListener("change", () => applyFont(els.fontSelect.value));
   els.fontSizeSelect.addEventListener("change", () => applyFontSize(els.fontSizeSelect.value));
 
-  // Top Navigation (2 clear steps: 1. Platform & Scan -> 2. Save Editor with side-by-side Scanned Items)
+  // Top navigation tabs
   function switchView(view) {
     state.activeView = view;
     document.querySelectorAll(".view-pane").forEach(el => el.classList.remove("active"));
@@ -1290,6 +1319,18 @@
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "Failed to load save");
       state.saveLoaded = true; state.saveDirty = false; state.savePath = data.SavePath || savPath; state.saveFileName = data.FileName || savPath;
+      // Issue/bug is: filters from a previously loaded save stayed active and could hide items in a newly loaded save.
+      // Solution is: reset savegame search, dropdown filters, and mech filter state on every save load.
+      state.saveSearch = "";
+      state.saveSubtype = "ALL";
+      state.saveTier = "ALL";
+      state.saveMod = "ALL";
+      state.mechFilter = "ALL";
+      if (els.saveSearchInput) els.saveSearchInput.value = "";
+      if (els.saveSubtypeFilter) els.saveSubtypeFilter.value = "ALL";
+      if (els.saveTierFilter) els.saveTierFilter.value = "ALL";
+      if (els.saveModFilter) els.saveModFilter.value = "ALL";
+      document.querySelectorAll("[data-mfilter]").forEach(x => x.classList.toggle("active", x.dataset.mfilter === "ALL"));
       state.cbills = Number(data.Cbills || 0);
       state.hasReputation = Boolean(data.HasReputation);
       state.reputation = Number(data.Reputation || 0);
@@ -1351,7 +1392,7 @@
     else list.unshift({ guidHex: "", assetType: catEntry.assetType || (isWeapon ? "MWProjectileWeaponDataAsset" : "MWEquipmentDataAsset"), itemId: catEntry.itemId, healthState: "EMWHealthState::Healthy", count: qty, origCount: 0, bucket: isWeapon ? "Weapons" : "Equipment" });
 
     state.lastAddedItemId = catEntry.itemIdLower;
-    // Switch save tab to ALL or matching bucket so user immediately sees it move across!
+    // Switch save tab to ALL or matching bucket so the moved item is visible
     if (state.saveTab !== "ALL" && state.saveTab !== (isWeapon ? "Weapons" : "Equipment")) {
       state.saveTab = "ALL";
       document.querySelectorAll("[data-stab]").forEach(x => x.classList.toggle("active", x.dataset.stab === "ALL"));
@@ -1529,12 +1570,184 @@
     } catch (e) { showToast("Could not load backups: " + e.message); }
   }
 
+  // Issue/bug is: savegame side only had plain text search and lacked subtype, tier, weight class, and source mod filters.
+  // Solution is: add a dynamic savegame filter bar synced to the active save tab (Weapons, Equipment, All, and Mechs).
+  function getMechWeightClass(meta) {
+    const raw = parseFloat(meta?.stats?.Tonnage || "");
+    if (!Number.isFinite(raw) || raw <= 0) return "Unknown Weight";
+    if (raw <= 35) return "Light (20-35t)";
+    if (raw <= 55) return "Medium (40-55t)";
+    if (raw <= 75) return "Heavy (60-75t)";
+    return "Assault (80-100t)";
+  }
+
+  function fillSelectOptions(sel, allLabel, countMap, extraTopOptions) {
+    if (!sel) return;
+    const prev = sel.value || "ALL";
+    sel.innerHTML = "";
+    const addOpt = (val, text) => {
+      const o = document.createElement("option");
+      o.value = val;
+      o.textContent = text;
+      sel.appendChild(o);
+    };
+    addOpt("ALL", allLabel);
+    if (extraTopOptions) {
+      for (const [val, text] of extraTopOptions) addOpt(val, text);
+    }
+    const keys = Array.from(countMap.keys()).sort((a, b) => a.localeCompare(b));
+    for (const k of keys) addOpt(k, `${k} (${countMap.get(k)})`);
+    const valid = Array.from(sel.options).some(o => o.value === prev);
+    sel.value = valid ? prev : "ALL";
+  }
+
+  function syncSaveFilterOptions() {
+    if (!els.saveFilterBar) return;
+    const tab = state.saveTab;
+    const isItems = tab === "ALL" || tab === "Weapons" || tab === "Equipment";
+    const isMechs = tab === "Mechs";
+    els.saveFilterBar.style.display = (isItems || isMechs) ? "flex" : "none";
+    if (!isItems && !isMechs) return;
+
+    const subCounts = new Map();
+    const tierCounts = new Map();
+    const modCounts = new Map();
+
+    // Issue/bug is: savegame tables had no ascending/descending sorting or multi-field sort options.
+    // Solution is: sync sort dropdown options per tab and apply chosen sort key and direction to items and mechs.
+    if (els.saveSortKey) {
+      const sortOpts = isMechs
+        ? [["name", "Sort: In-Game Name"], ["id", "Sort: Chassis ID"], ["ton", "Sort: Tonnage"], ["loc", "Sort: Location"], ["mod", "Sort: Source Mod"]]
+        : [["name", "Sort: In-Game Name"], ["id", "Sort: Variable ID"], ["qty", "Sort: Quantity"], ["sub", "Sort: Subtype"], ["tier", "Sort: Weapon Tier"], ["mod", "Sort: Source Mod"], ["cat", "Sort: Category"]];
+      const curSort = state.saveSortKey;
+      els.saveSortKey.innerHTML = "";
+      for (const [val, lbl] of sortOpts) {
+        const o = document.createElement("option");
+        o.value = val;
+        o.textContent = lbl;
+        els.saveSortKey.appendChild(o);
+      }
+      const validSort = sortOpts.some(x => x[0] === curSort);
+      state.saveSortKey = validSort ? curSort : "name";
+      els.saveSortKey.value = state.saveSortKey;
+    }
+    updateSaveSortUi();
+
+    if (isMechs) {
+      for (const m of state.saveMechs) {
+        const meta = state.catalogByItemId.get(m.assetId.toLowerCase());
+        const wc = getMechWeightClass(meta);
+        const modName = meta?.sourceMod || (m.assetId.toLowerCase().startsWith("zat") ? "zatara" : "BaseGame / Mod");
+        subCounts.set(wc, (subCounts.get(wc) || 0) + 1);
+        modCounts.set(modName, (modCounts.get(modName) || 0) + 1);
+      }
+      fillSelectOptions(els.saveSubtypeFilter, "All Weight Classes", subCounts);
+      if (els.saveTierFilter) els.saveTierFilter.style.display = "none";
+      fillSelectOptions(els.saveModFilter, "All Source Mods", modCounts);
+      state.saveSubtype = els.saveSubtypeFilter.value;
+      state.saveTier = "ALL";
+      state.saveMod = els.saveModFilter.value;
+    } else {
+      const rows = [
+        ...(tab === "ALL" || tab === "Weapons" ? state.saveWeapons : []),
+        ...(tab === "ALL" || tab === "Equipment" ? state.saveEquipment : [])
+      ];
+      let highTierCnt = 0;
+      for (const row of rows) {
+        const meta = state.catalogByItemId.get(row.itemId.toLowerCase());
+        const subtype = meta?.subtype || row.bucket;
+        const modName = meta?.sourceMod || "Unknown";
+        const tierLbl = meta?.weaponTierLabel || "";
+        subCounts.set(subtype, (subCounts.get(subtype) || 0) + 1);
+        modCounts.set(modName, (modCounts.get(modName) || 0) + 1);
+        if (tierLbl) {
+          tierCounts.set(tierLbl, (tierCounts.get(tierLbl) || 0) + 1);
+          if (tierLbl === "Tier 5" || tierLbl === "Tier 6") highTierCnt++;
+        }
+      }
+      fillSelectOptions(els.saveSubtypeFilter, "All Subtypes", subCounts);
+      const showTier = (tab === "ALL" || tab === "Weapons") && tierCounts.size > 0;
+      if (els.saveTierFilter) {
+        els.saveTierFilter.style.display = showTier ? "inline-block" : "none";
+        if (showTier) {
+          const extra = highTierCnt > 0 ? [["HIGH_TIER", `Tier 5-6 (${highTierCnt})`]] : [];
+          fillSelectOptions(els.saveTierFilter, "All Tiers", tierCounts, extra);
+        } else {
+          els.saveTierFilter.value = "ALL";
+        }
+      }
+      fillSelectOptions(els.saveModFilter, "All Source Mods", modCounts);
+      state.saveSubtype = els.saveSubtypeFilter.value;
+      state.saveTier = showTier ? els.saveTierFilter.value : "ALL";
+      state.saveMod = els.saveModFilter.value;
+    }
+  }
+
   document.querySelectorAll("[data-stab]").forEach(b => b.addEventListener("click", () => {
     state.saveTab = b.dataset.stab;
+    state.saveSubtype = "ALL";
+    state.saveTier = "ALL";
+    state.saveMod = "ALL";
+    if (els.saveSubtypeFilter) els.saveSubtypeFilter.value = "ALL";
+    if (els.saveTierFilter) els.saveTierFilter.value = "ALL";
+    if (els.saveModFilter) els.saveModFilter.value = "ALL";
     document.querySelectorAll("[data-stab]").forEach(x => x.classList.toggle("active", x === b));
     renderSaveTable();
   }));
   let saveSrchTimer = null; els.saveSearchInput.addEventListener("input", () => { clearTimeout(saveSrchTimer); saveSrchTimer = setTimeout(() => { state.saveSearch = els.saveSearchInput.value.trim().toLowerCase(); renderSaveTable(); }, 120); });
+  if (els.saveSearchClear) els.saveSearchClear.addEventListener("click", () => { els.saveSearchInput.value = ""; state.saveSearch = ""; renderSaveTable(); });
+  if (els.saveSubtypeFilter) els.saveSubtypeFilter.addEventListener("change", () => { state.saveSubtype = els.saveSubtypeFilter.value; renderSaveTable(); });
+  if (els.saveTierFilter) els.saveTierFilter.addEventListener("change", () => { state.saveTier = els.saveTierFilter.value; renderSaveTable(); });
+  if (els.saveModFilter) els.saveModFilter.addEventListener("change", () => { state.saveMod = els.saveModFilter.value; renderSaveTable(); });
+  function updateSaveSortUi() {
+    if (els.saveSortDirBtn) {
+      els.saveSortDirBtn.textContent = state.saveSortDir > 0 ? "▲ Asc" : "▼ Desc";
+    }
+    const activeTableId = state.saveTab === "Mechs" ? "saveMechsTable" : "saveTable";
+    document.querySelectorAll("#saveTable thead th .ssort-ind, #saveMechsTable thead th .ssort-ind").forEach(s => { s.textContent = ""; });
+    const activeTh = document.querySelector(`#${activeTableId} thead th[data-ssort="${state.saveSortKey}"] .ssort-ind`);
+    if (activeTh) activeTh.textContent = state.saveSortDir > 0 ? "▲" : "▼";
+  }
+
+  if (els.saveSortKey) els.saveSortKey.addEventListener("change", () => {
+    state.saveSortKey = els.saveSortKey.value;
+    updateSaveSortUi();
+    renderSaveTable();
+  });
+  if (els.saveSortDirBtn) els.saveSortDirBtn.addEventListener("click", () => {
+    state.saveSortDir *= -1;
+    updateSaveSortUi();
+    renderSaveTable();
+  });
+  document.querySelectorAll("#saveTable thead th[data-ssort], #saveMechsTable thead th[data-ssort]").forEach(th => th.addEventListener("click", ev => {
+    if (ev.target && ev.target.classList && ev.target.classList.contains("col-resizer")) return;
+    const key = th.dataset.ssort;
+    if (state.saveSortKey === key) state.saveSortDir *= -1;
+    else { state.saveSortKey = key; state.saveSortDir = 1; }
+    if (els.saveSortKey) els.saveSortKey.value = state.saveSortKey;
+    updateSaveSortUi();
+    renderSaveTable();
+  }));
+
+  if (els.saveResetFiltersBtn) els.saveResetFiltersBtn.addEventListener("click", () => {
+    els.saveSearchInput.value = "";
+    state.saveSearch = "";
+    state.saveSubtype = "ALL";
+    state.saveTier = "ALL";
+    state.saveMod = "ALL";
+    state.saveSortKey = "name";
+    state.saveSortDir = 1;
+    // Issue/bug is: clicking Reset on the Mechs tab left Active Bay or Cold Storage sub-filter active.
+    // Solution is: reset mechFilter back to ALL and restore the All Mechs tab state.
+    state.mechFilter = "ALL";
+    document.querySelectorAll("[data-mfilter]").forEach(x => x.classList.toggle("active", x.dataset.mfilter === "ALL"));
+    if (els.saveSubtypeFilter) els.saveSubtypeFilter.value = "ALL";
+    if (els.saveTierFilter) els.saveTierFilter.value = "ALL";
+    if (els.saveModFilter) els.saveModFilter.value = "ALL";
+    if (els.saveSortKey) els.saveSortKey.value = "name";
+    updateSaveSortUi();
+    renderSaveTable();
+  });
 
   els.companyRepInput.addEventListener("input", () => {
     const v = parseInt(els.companyRepInput.value, 10);
@@ -1612,8 +1825,9 @@
       for (let slot = 1; slot <= cap; slot++) {
         const m = bySlot.get(slot);
         const card = document.createElement("div");
+        const hasMechFilter = !!(q || state.saveSubtype !== "ALL" || state.saveMod !== "ALL");
         if (!m) {
-          if (q) continue;
+          if (hasMechFilter) continue;
           card.className = "bay-card empty";
           card.innerHTML = `
             <span class="standing-badge standing-neu">Active Bay #${slot}</span>
@@ -1628,7 +1842,10 @@
         const dispName = (rawDisp && !/^(variants?|mechs?|none)$/i.test(rawDisp)) ? rawDisp : m.assetId.replace(/_MDA$/i, "");
         const modName = meta?.sourceMod || (m.assetId.toLowerCase().startsWith("zat") ? "zatara" : "BaseGame / Mod");
         const ton = meta?.stats?.Tonnage ? `${meta.stats.Tonnage}t` : "";
-        if (q && !`${m.assetId} ${m.customName} ${m.location} ${dispName} ${modName}`.toLowerCase().includes(q)) continue;
+        const wc = getMechWeightClass(meta);
+        if (state.saveSubtype !== "ALL" && wc !== state.saveSubtype) continue;
+        if (state.saveMod !== "ALL" && modName !== state.saveMod) continue;
+        if (q && !`${m.assetId} ${m.customName} ${m.location} ${dispName} ${modName} ${wc}`.toLowerCase().includes(q)) continue;
 
         card.className = "bay-card occupied";
         if (state.lastAddedMechId && m.assetId.toLowerCase() === state.lastAddedMechId) card.classList.add("just-added");
@@ -1669,6 +1886,22 @@
     }
 
     // 2. Render Cold Storage Mechs Table
+    if (els.saveFilterMatchCount) {
+      const matchedMechs = state.saveMechs.filter(m => {
+        if (state.mechFilter === "ACTIVE" && m.baySlot <= 0) return false;
+        if (state.mechFilter === "COLD" && m.baySlot > 0) return false;
+        const meta = state.catalogByItemId.get(m.assetId.toLowerCase());
+        const rawDisp = (meta?.displayName || "").trim();
+        const dispName = (rawDisp && !/^(variants?|mechs?|none)$/i.test(rawDisp)) ? rawDisp : m.assetId.replace(/_MDA$/i, "");
+        const modName = meta?.sourceMod || (m.assetId.toLowerCase().startsWith("zat") ? "zatara" : "BaseGame / Mod");
+        const wc = getMechWeightClass(meta);
+        if (state.saveSubtype !== "ALL" && wc !== state.saveSubtype) return false;
+        if (state.saveMod !== "ALL" && modName !== state.saveMod) return false;
+        if (q && !`${m.assetId} ${m.customName} ${m.location} ${dispName} ${modName} ${wc}`.toLowerCase().includes(q)) return false;
+        return true;
+      }).length;
+      els.saveFilterMatchCount.textContent = `Showing ${matchedMechs} / ${state.saveMechs.length}`;
+    }
     if (showCold) {
       const frag = document.createDocumentFragment();
       if (!coldMechs.length) {
@@ -1676,13 +1909,42 @@
         tr.innerHTML = `<td colspan="5" style="text-align:center; color:var(--muted); padding:14px;">No Mechs in Cold Storage. Click <strong>To Cold</strong> on any Active Bay Mech above, or use <strong>+ Cold Storage</strong> in the Scanned Mod Catalog.</td>`;
         frag.appendChild(tr);
       } else {
-        for (const m of coldMechs) {
+        const sortedCold = [...coldMechs].sort((a, b) => {
+          const ma = state.catalogByItemId.get(a.assetId.toLowerCase());
+          const mb = state.catalogByItemId.get(b.assetId.toLowerCase());
+          const d = state.saveSortDir;
+          const k = state.saveSortKey;
+          if (k === "ton") {
+            const ta = parseFloat(ma?.stats?.Tonnage || "0") || 0;
+            const tb = parseFloat(mb?.stats?.Tonnage || "0") || 0;
+            if (ta !== tb) return (ta - tb) * d;
+          } else if (k === "id") {
+            return a.assetId.localeCompare(b.assetId) * d;
+          } else if (k === "mod") {
+            const modA = ma?.sourceMod || (a.assetId.toLowerCase().startsWith("zat") ? "zatara" : "BaseGame / Mod");
+            const modB = mb?.sourceMod || (b.assetId.toLowerCase().startsWith("zat") ? "zatara" : "BaseGame / Mod");
+            const c = modA.localeCompare(modB);
+            if (c !== 0) return c * d;
+          } else if (k === "loc") {
+            const c = (a.location || "").localeCompare(b.location || "");
+            if (c !== 0) return c * d;
+          }
+          const rawA = (ma?.displayName || "").trim();
+          const rawB = (mb?.displayName || "").trim();
+          const nameA = (rawA && !/^(variants?|mechs?|none)$/i.test(rawA)) ? rawA : a.assetId.replace(/_MDA$/i, "");
+          const nameB = (rawB && !/^(variants?|mechs?|none)$/i.test(rawB)) ? rawB : b.assetId.replace(/_MDA$/i, "");
+          return nameA.localeCompare(nameB) * d;
+        });
+        for (const m of sortedCold) {
           const meta = state.catalogByItemId.get(m.assetId.toLowerCase());
           const rawDisp = (meta?.displayName || "").trim();
           const dispName = (rawDisp && !/^(variants?|mechs?|none)$/i.test(rawDisp)) ? rawDisp : m.assetId.replace(/_MDA$/i, "");
           const modName = meta?.sourceMod || (m.assetId.toLowerCase().startsWith("zat") ? "zatara" : "BaseGame / Mod");
           const ton = meta?.stats?.Tonnage ? ` (${meta.stats.Tonnage}t)` : "";
-          if (q && !`${m.assetId} ${m.customName} ${m.location} ${dispName} ${modName}`.toLowerCase().includes(q)) continue;
+          const wc = getMechWeightClass(meta);
+          if (state.saveSubtype !== "ALL" && wc !== state.saveSubtype) continue;
+          if (state.saveMod !== "ALL" && modName !== state.saveMod) continue;
+          if (q && !`${m.assetId} ${m.customName} ${m.location} ${dispName} ${modName} ${wc}`.toLowerCase().includes(q)) continue;
           const tr = document.createElement("tr");
           tr.innerHTML = `
             <td><span class="var-id">${escHtml(m.assetId)}</span></td>
@@ -1925,19 +2187,19 @@
     let cls = "mech-w-unknown", tip = "BattleMech", body = "";
     if (Number.isFinite(t) && t <= 35) {
       cls = "mech-w-light"; tip = `Light BattleMech (${t}t)`;
-      // Agile Light scout silhouette
+      // Light mech icon
       body = '<path d="M10 3h4v3h-4zM7 7h10l1 5-2 1v-3h-2v6l2 5h-2.5l-1.5-4-1.5 4H7.5l2-5v-6H8v3l-2-1z" fill="currentColor"/>';
     } else if (Number.isFinite(t) && t <= 55) {
       cls = "mech-w-medium"; tip = `Medium BattleMech (${t}t)`;
-      // Balanced Medium trooper silhouette
+      // Medium mech icon
       body = '<path d="M9.5 2.5h5v3h-5zM5.5 6.5h13l1 6.5-2.5 1V10H15v6.5l2 5h-3l-2-4.5-2 4.5H7l2-5V10H7v4l-2.5-1z" fill="currentColor"/>';
     } else if (Number.isFinite(t) && t <= 75) {
       cls = "mech-w-heavy"; tip = `Heavy BattleMech (${t}t)`;
-      // Broad-shouldered Heavy silhouette
+      // Heavy mech icon
       body = '<path d="M9 2h6v3.5H9zM4 6h16l1 7.5-3 1V10h-2.5v6.5l2 5.5h-3.5l-2-4.5-2 4.5H6.5l2-5.5V10H6v4.5l-3-1z" fill="currentColor"/>';
     } else if (Number.isFinite(t) && t > 75) {
       cls = "mech-w-assault"; tip = `Assault BattleMech (${t}t)`;
-      // Massive boxy Assault juggernaut silhouette
+      // Assault mech icon
       body = '<path d="M8.5 2h7v3.5h-7zM3 5.5h18l1 8.5-3.5 1V10.5H16V17l2.5 5h-4l-2.5-4.5L9.5 22h-4L8 17v-6.5H5.5V15L2 14z" fill="currentColor"/>';
     } else {
       cls = "mech-w-unknown"; tip = "BattleMech Chassis";
@@ -2250,6 +2512,7 @@
 
   function renderSaveTable() {
     updateSaveStatusUi();
+    syncSaveFilterOptions();
     const isMechs = state.saveTab === "Mechs";
     const isFactions = state.saveTab === "Factions";
     const isPilots = state.saveTab === "Pilots";
@@ -2268,15 +2531,59 @@
     if (isDlc) { renderSaveDlc(); return; }
     const combined = [...(state.saveTab === "ALL" || state.saveTab === "Weapons" ? state.saveWeapons : []), ...(state.saveTab === "ALL" || state.saveTab === "Equipment" ? state.saveEquipment : [])];
     const q = state.saveSearch;
+    const sortedCombined = [...combined].sort((a, b) => {
+      const ma = state.catalogByItemId.get(a.itemId.toLowerCase());
+      const mb = state.catalogByItemId.get(b.itemId.toLowerCase());
+      const d = state.saveSortDir;
+      const k = state.saveSortKey;
+      if (k === "qty") {
+        if (a.count !== b.count) return (a.count - b.count) * d;
+      } else if (k === "id") {
+        return a.itemId.localeCompare(b.itemId) * d;
+      } else if (k === "sub") {
+        const sa = ma?.subtype || a.bucket;
+        const sb = mb?.subtype || b.bucket;
+        const c = sa.localeCompare(sb);
+        if (c !== 0) return c * d;
+      } else if (k === "tier") {
+        const ta = parseInt((ma?.weaponTierLabel || "").replace(/\D+/g, ""), 10);
+        const tb = parseInt((mb?.weaponTierLabel || "").replace(/\D+/g, ""), 10);
+        const na = Number.isFinite(ta) ? ta : -1;
+        const nb = Number.isFinite(tb) ? tb : -1;
+        if (na !== nb) return (na - nb) * d;
+      } else if (k === "mod") {
+        const moda = ma?.sourceMod || "Unknown";
+        const modb = mb?.sourceMod || "Unknown";
+        const c = moda.localeCompare(modb);
+        if (c !== 0) return c * d;
+      } else if (k === "cat") {
+        const c = a.bucket.localeCompare(b.bucket);
+        if (c !== 0) return c * d;
+      }
+      const na = ma?.displayName || a.itemId;
+      const nb = mb?.displayName || b.itemId;
+      return na.localeCompare(nb) * d;
+    });
+    let shownCount = 0;
     const frag = document.createDocumentFragment();
-    for (const row of combined) {
+    for (const row of sortedCombined) {
       const meta = state.catalogByItemId.get(row.itemId.toLowerCase());
       const dispName = meta?.displayName || "(Not in catalog)";
       const modName = meta?.sourceMod || "Unknown";
       const desc = meta?.description || meta?.autoSummary || "No description stored in asset.";
       const subtype = meta?.subtype || row.bucket;
       const tierLbl = meta?.weaponTierLabel || "";
+      if (state.saveSubtype !== "ALL" && subtype !== state.saveSubtype) continue;
+      if (state.saveMod !== "ALL" && modName !== state.saveMod) continue;
+      if (state.saveTier !== "ALL") {
+        if (state.saveTier === "HIGH_TIER") {
+          if (tierLbl !== "Tier 5" && tierLbl !== "Tier 6") continue;
+        } else if (tierLbl !== state.saveTier) {
+          continue;
+        }
+      }
       if (q && !`${row.itemId} ${dispName} ${modName} ${desc} ${subtype} ${tierLbl}`.toLowerCase().includes(q)) continue;
+      shownCount++;
 
       const tr = document.createElement("tr");
       if (state.lastAddedItemId && row.itemId.toLowerCase() === state.lastAddedItemId) tr.classList.add("just-added");
@@ -2323,7 +2630,15 @@
       tr.addEventListener("mouseleave", hideTooltip);
       frag.appendChild(tr);
     }
+    // Issue/bug is: matching zero rows left the savegame table completely blank with no explanation.
+    // Solution is: render a clear empty-state message row when no items match the active filter.
+    if (shownCount === 0) {
+      const tr = document.createElement("tr");
+      tr.innerHTML = `<td colspan="4" style="text-align:center; color:var(--muted); padding:18px;">No items match your current filter. Click <strong>Reset</strong> to show all items.</td>`;
+      frag.appendChild(tr);
+    }
     els.saveTableBody.innerHTML = ""; els.saveTableBody.appendChild(frag);
+    if (els.saveFilterMatchCount) els.saveFilterMatchCount.textContent = `Showing ${shownCount} / ${combined.length}`;
   }
 
   // Catalog Subtype, Tier & Auto-Summary (strips WeaponSize:Invalid and bMechEquippable:False)
@@ -2382,7 +2697,7 @@
       if (!itemId) continue;
       const category = e.Category || e.category || "Equipment";
       const stats = e.Stats || e.stats || {};
-      // Strip invalid / non-equippable assets completely!
+      // Drop invalid or non-equippable items
       if (String(stats.WeaponSize || "").toLowerCase().includes("invalid")) continue;
       if (String(stats.bMechEquippable || "").toLowerCase() === "false") continue;
 
@@ -2772,8 +3087,21 @@
     initAllResizers();
     if (IS_HOSTED) {
       els.exitAppBtn.style.display = "inline-flex";
-      fetch("/api/ping").catch(() => {});
-      setInterval(() => fetch("/api/ping").catch(() => {}), 5000);
+    // Issue/bug is: Edge and Chrome throttle background tab timers and cause Failed to fetch after sitting idle.
+    // Solution is: hold an open SSE connection on /api/events so the server stays alive.
+    let keepAliveEs = null;
+    const connectKeepAlive = () => {
+      try {
+        if (keepAliveEs) keepAliveEs.close();
+        keepAliveEs = new EventSource("/api/events");
+      } catch {}
+    };
+    connectKeepAlive();
+    window.addEventListener("pagehide", () => { try { if (keepAliveEs) keepAliveEs.close(); } catch {} });
+    window.addEventListener("focus", () => fetch("/api/ping").catch(() => {}));
+    document.addEventListener("visibilitychange", () => { if (!document.hidden) fetch("/api/ping").catch(() => {}); });
+    fetch("/api/ping").catch(() => {});
+    setInterval(() => fetch("/api/ping").catch(() => {}), 25000);
       loadRecentSavesList();
       try {
         const info = await (await fetch("/api/platforms")).json();
