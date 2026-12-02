@@ -30,6 +30,7 @@ Because Bay9 is an indie, unsigned .exe written in C#, Windows Defender or Smart
 
 *   Requires the **.NET SDK** on Windows.
 *   Clone the repository, open the solution in your preferred IDE or terminal, and run dotnet build.
+*   Note: I can't upload the zipped.exe to GitHub because the .exe exceeds 25mb.
 
 ## License
 
