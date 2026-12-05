@@ -241,12 +241,16 @@ internal static class Mw5SaveService
         public List<SaveItemDto> Equipment { get; set; } = new();
     }
 
+    private static readonly object SessionBackupLock = new();
+    private static readonly HashSet<string> SessionBackedUpSaves = new(StringComparer.OrdinalIgnoreCase);
+
     public static SaveLoadResponse LoadSave(string savePath)
     {
         if (string.IsNullOrWhiteSpace(savePath) || !File.Exists(savePath))
         {
             throw new FileNotFoundException("Save file not found.", savePath);
         }
+        lock (SessionBackupLock) { SessionBackedUpSaves.Remove(Path.GetFullPath(savePath)); }
 
         byte[] data = File.ReadAllBytes(savePath);
         var layout = ParseLayout(data);
@@ -320,6 +324,10 @@ internal static class Mw5SaveService
                 output = PatchUnlockedTraits(output, req.UnlockedMechTraits);
             }
         }
+
+        // Issue/bug is: mechs moved to Cold Storage in v1.0.0/v1.0.1 had slot=0 in MechStorageList without EMechLoadoutType::ColdStorageLoadout, causing MW5 to drop them back into the Active MechBay on load.
+        // Solution is: automatically stamp EMechLoadoutType::ColdStorageLoadout onto any owned slot-0 mech missing the tag on save.
+        output = RepairUntaggedColdStorageMechs(output);
 
         string backupPath = CreateBackupAndWriteAtomically(req.SavePath, output);
 
@@ -921,7 +929,10 @@ internal static class Mw5SaveService
                 }
             }
 
-            int bay = activeSlots.TryGetValue(guidHex, out int slotNum) ? slotNum : 0;
+            // Issue/bug is: Mechs tagged with EMechLoadoutType::ColdStorageLoadout could be misclassified if only MechStorageList was checked.
+            // Solution is: check for ColdStorageLoadout in the wrapper blob and force Cold Storage (BaySlot = 0) when present.
+            bool isColdTagged = IndexOfAscii(data, "EMechLoadoutType::ColdStorageLoadout\0", blobStart) is int csPos && csPos >= blobStart && csPos < blobEnd;
+            int bay = (!isColdTagged && activeSlots.TryGetValue(guidHex, out int slotNum)) ? slotNum : 0;
             mechs.Add(new SaveMechDto
             {
                 GuidHex = guidHex,
@@ -1023,7 +1034,7 @@ internal static class Mw5SaveService
 
         // Build fresh GUID + native ActorSaveData wrapper
         byte[] newGuid = Guid.NewGuid().ToByteArray();
-        byte[] newWrapper = BuildMechActorSaveData(newGuid, bp, ownerPath, skinPropBytes);
+        byte[] newWrapper = BuildMechActorSaveData(newGuid, bp, ownerPath, skinPropBytes, coldStorage: !preferActiveBay);
         long delta = newWrapper.LongLength;
 
         EnsureSaveWritable(savePath);
@@ -1154,10 +1165,171 @@ internal static class Mw5SaveService
             resultBay = 0;
         }
 
+        // Issue/bug is: only updating the 16-byte GUID in MechStorageList without toggling EMechLoadoutType::ColdStorageLoadout caused MW5 to revert moved mechs back to Active Bay or Cold Storage on load.
+        // Solution is: add EMechLoadoutType::ColdStorageLoadout when moving to Cold Storage and remove it when moving to Active Bay, updating all enclosing byte lengths cleanly.
+        output = ToggleMechColdStorageTag(output, targetGuid, setColdStorage: !moveToActive);
+
         string backupPath = CreateBackupAndWriteAtomically(savePath, output);
 
         string loc = resultBay > 0 ? $"Active Bay #{resultBay}" : "Cold Storage";
         return (backupPath, loc, resultBay);
+    }
+
+    private static byte[] RepairUntaggedColdStorageMechs(byte[] orig)
+    {
+        var activeGuids = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        int msl = IndexOfAscii(orig, "MechStorageList\0", 0);
+        if (msl >= 0)
+        {
+            int p = msl + "MechStorageList\0".Length;
+            if (ReadFString(orig, ref p) == "ArrayProperty" && p + 8 < orig.Length)
+            {
+                p += 8;
+                _ = ReadFString(orig, ref p);
+                p += 1;
+                int slotCount = BitConverter.ToInt32(orig, p);
+                p += 4;
+                int cur = p;
+                for (int i = 0; i < slotCount && i < 64 && cur < orig.Length; i++)
+                {
+                    int gp = IndexOfAscii(orig, "Guid\0", cur);
+                    if (gp < 0) break;
+                    int np = IndexOfAscii(orig, "None\0", gp);
+                    if (np < 20) break;
+                    byte[] gBytes = new byte[16];
+                    Buffer.BlockCopy(orig, np - 20, gBytes, 0, 16);
+                    if (!gBytes.All(b => b == 0))
+                        activeGuids.Add(Convert.ToHexString(gBytes).ToLowerInvariant());
+                    cur = np + 5;
+                }
+            }
+        }
+
+        var (mechs, _) = ParseOwnedMechs(orig);
+        byte[] current = orig;
+        foreach (var m in mechs)
+        {
+            if (string.IsNullOrWhiteSpace(m.GuidHex) || m.GuidHex.Length != 32) continue;
+            if (activeGuids.Contains(m.GuidHex)) continue;
+            byte[] g = Convert.FromHexString(m.GuidHex);
+            current = ToggleMechColdStorageTag(current, g, setColdStorage: true);
+        }
+        return current;
+    }
+
+    private static byte[] ToggleMechColdStorageTag(byte[] orig, byte[] targetGuid, bool setColdStorage)
+    {
+        int pmdName = IndexOfAscii(orig, "PersistentModelData\0", 0);
+        if (pmdName < 0) return orig;
+        int pmdArr = IndexOfAscii(orig, "ArrayProperty\0", pmdName);
+        if (pmdArr < 0) return orig;
+        int pmdOuterSizeOffset = pmdArr + "ArrayProperty\0".Length;
+        ulong oldPmdOuter = BitConverter.ToUInt64(orig, pmdOuterSizeOffset);
+        int p = pmdOuterSizeOffset + 8;
+        _ = ReadFString(orig, ref p);
+        p += 1;
+        int pmdInnerCountOffset = p;
+        uint oldPmdInner = BitConverter.ToUInt32(orig, pmdInnerCountOffset);
+
+        int ssName = IndexOfAscii(orig, "SaveStateModel\0", pmdInnerCountOffset);
+        if (ssName < 0) return orig;
+        int ssOp = IndexOfAscii(orig, "ObjectProperty\0", ssName);
+        if (ssOp < 0) return orig;
+        int ssSizeOffset = ssOp + "ObjectProperty\0".Length;
+        ulong oldSsSize = BitConverter.ToUInt64(orig, ssSizeOffset);
+
+        int mlw = IndexOfAscii(orig, "MechLoadoutWrappers\0", ssSizeOffset);
+        if (mlw < 0) return orig;
+        int mp = mlw + "MechLoadoutWrappers\0".Length;
+        if (ReadFString(orig, ref mp) != "ArrayProperty") return orig;
+        int arrSizeOffset = mp;
+        ulong oldArrSize = BitConverter.ToUInt64(orig, arrSizeOffset);
+        mp += 8;
+        _ = ReadFString(orig, ref mp);
+        mp += 1;
+        int count = BitConverter.ToInt32(orig, mp);
+        mp += 4;
+        _ = ReadFString(orig, ref mp);
+        _ = ReadFString(orig, ref mp);
+        int innerSizeOffset = mp;
+        ulong oldInnerSize = BitConverter.ToUInt64(orig, innerSizeOffset);
+        mp += 8;
+        _ = ReadFString(orig, ref mp);
+        mp += 17;
+
+        int cur = mp;
+        for (int i = 0; i < count && i < 512 && cur < orig.Length; i++)
+        {
+            int bd = IndexOfAscii(orig, "ByteData\0", cur);
+            if (bd < 0) break;
+            int q = bd + "ByteData\0".Length;
+            if (ReadFString(orig, ref q) != "ArrayProperty" || q + 8 >= orig.Length) break;
+            int bdOuterOffset = q;
+            ulong oldBdOuter = BitConverter.ToUInt64(orig, bdOuterOffset);
+            q += 8;
+            _ = ReadFString(orig, ref q);
+            q += 1;
+            int bdInnerOffset = q;
+            int oldBdInner = BitConverter.ToInt32(orig, bdInnerOffset);
+            q += 4;
+            int blobStart = q;
+            int blobEnd = blobStart + oldBdInner;
+            if (oldBdInner <= 0 || blobEnd > orig.Length) break;
+            cur = blobEnd;
+
+            int gp = IndexOfAscii(orig, "Guid\0", blobStart);
+            if (gp < blobStart || gp >= blobEnd) continue;
+            int np = IndexOfAscii(orig, "None\0", gp);
+            if (np < blobStart + 20 || np >= blobEnd) continue;
+            bool match = true;
+            for (int k = 0; k < 16; k++)
+            {
+                if (orig[np - 20 + k] != targetGuid[k]) { match = false; break; }
+            }
+            if (!match) continue;
+
+            byte[] tagBytes = PropEnum("MechLoadoutType", "EMechLoadoutType", "EMechLoadoutType::ColdStorageLoadout");
+            int existingTag = IndexOfAscii(orig, "MechLoadoutType\0", blobStart);
+            bool hasColdTag = existingTag >= blobStart && existingTag < blobEnd &&
+                              IndexOfAscii(orig, "EMechLoadoutType::ColdStorageLoadout\0", existingTag) is int ct && ct >= existingTag && ct < blobEnd;
+
+            if (setColdStorage && !hasColdTag)
+            {
+                long delta = tagBytes.LongLength;
+                byte[] res = new byte[orig.LongLength + delta];
+                Buffer.BlockCopy(orig, 0, res, 0, blobStart);
+                Buffer.BlockCopy(tagBytes, 0, res, blobStart, tagBytes.Length);
+                Buffer.BlockCopy(orig, blobStart, res, blobStart + tagBytes.Length, orig.Length - blobStart);
+                WriteUInt64(res, pmdOuterSizeOffset, checked((ulong)((long)oldPmdOuter + delta)));
+                WriteUInt32(res, pmdInnerCountOffset, checked((uint)((long)oldPmdInner + delta)));
+                WriteUInt64(res, ssSizeOffset, checked((ulong)((long)oldSsSize + delta)));
+                WriteUInt64(res, arrSizeOffset, checked((ulong)((long)oldArrSize + delta)));
+                WriteUInt64(res, innerSizeOffset, checked((ulong)((long)oldInnerSize + delta)));
+                WriteUInt64(res, bdOuterOffset, checked((ulong)((long)oldBdOuter + delta)));
+                WriteUInt32(res, bdInnerOffset, checked((uint)((long)oldBdInner + delta)));
+                return res;
+            }
+            if (!setColdStorage && hasColdTag)
+            {
+                int removeStart = existingTag - 4;
+                int removeEnd = IndexOfAscii(orig, "EMechLoadoutType::ColdStorageLoadout\0", existingTag) + "EMechLoadoutType::ColdStorageLoadout\0".Length;
+                if (removeStart < blobStart || removeEnd > blobEnd || removeEnd <= removeStart) return orig;
+                long delta = -(long)(removeEnd - removeStart);
+                byte[] res = new byte[orig.LongLength + delta];
+                Buffer.BlockCopy(orig, 0, res, 0, removeStart);
+                Buffer.BlockCopy(orig, removeEnd, res, removeStart, orig.Length - removeEnd);
+                WriteUInt64(res, pmdOuterSizeOffset, checked((ulong)((long)oldPmdOuter + delta)));
+                WriteUInt32(res, pmdInnerCountOffset, checked((uint)((long)oldPmdInner + delta)));
+                WriteUInt64(res, ssSizeOffset, checked((ulong)((long)oldSsSize + delta)));
+                WriteUInt64(res, arrSizeOffset, checked((ulong)((long)oldArrSize + delta)));
+                WriteUInt64(res, innerSizeOffset, checked((ulong)((long)oldInnerSize + delta)));
+                WriteUInt64(res, bdOuterOffset, checked((ulong)((long)oldBdOuter + delta)));
+                WriteUInt32(res, bdInnerOffset, checked((uint)((long)oldBdInner + delta)));
+                return res;
+            }
+            return orig;
+        }
+        return orig;
     }
 
     public static (string BackupPath, string RemovedAssetId) DeleteMechFromSave(string savePath, string guidHex)
@@ -1343,7 +1515,7 @@ internal static class Mw5SaveService
         return copy;
     }
 
-    private static byte[] BuildMechActorSaveData(byte[] guid16, StockMechBlueprint bp, string ownerPath, byte[]? skinPropBytes)
+    private static byte[] BuildMechActorSaveData(byte[] guid16, StockMechBlueprint bp, string ownerPath, byte[]? skinPropBytes, bool coldStorage = true)
     {
         byte[] itemId = PropStruct("ItemId", "ItemId", Concat(PropStruct("Value", "Guid", guid16), FStr("None")));
         byte[] mechPat = PropStruct("PrimaryAssetType", "PrimaryAssetType", Concat(PropName("Name", "MWMechDataAsset"), FStr("None")));
@@ -1379,7 +1551,11 @@ internal static class Mw5SaveService
         byte[] itemMech = PropStruct("Item", "ItemMech", Concat(itemId, itemData, FStr("None")));
         byte[] marketItemMech = PropStruct("MarketItemMech", "MarketItemMech", Concat(itemMech, FStr("None")));
         byte[] ownerProp = PropObject("Owner", ownerPath);
-        byte[] byteDataContent = Concat(marketItemMech, ownerProp, FStr("None"));
+        // Issue/bug is: omitting MechLoadoutType caused MW5 to default added mechs to PlayerLoadout (Active MechBay), which dropped stripped mechs into Active Bays and triggered Cannot Create Work Order errors.
+        // Solution is: write MechLoadoutType = EMechLoadoutType::ColdStorageLoadout before MarketItemMech so MW5 keeps added mechs in Cold Storage.
+        byte[] byteDataContent = coldStorage
+            ? Concat(PropEnum("MechLoadoutType", "EMechLoadoutType", "EMechLoadoutType::ColdStorageLoadout"), marketItemMech, ownerProp, FStr("None"))
+            : Concat(marketItemMech, ownerProp, FStr("None"));
 
         byte[] byteDataArr = Concat(
             FStr("ByteData"),
@@ -1942,15 +2118,83 @@ internal static class Mw5SaveService
         }
     }
 
-    private static string CreateBackupAndWriteAtomically(string savePath, byte[] output)
+    private static string GetSingleBackupPath(string savePath)
+    {
+        string dir = Path.GetDirectoryName(savePath) ?? AppContext.BaseDirectory;
+        string stem = Path.GetFileNameWithoutExtension(savePath);
+        if (stem.EndsWith("_Backup", StringComparison.OrdinalIgnoreCase))
+            stem = stem[..^"_Backup".Length];
+        return Path.Combine(dir, $"{stem}_Backup.sav");
+    }
+
+    private static void SyncBackupInCampaignJson(string savePath, string backupPath)
+    {
+        // Issue/bug is: MW5 reads in-game save names from Campaign.json, so a raw backup .sav either did not show with a clear name or stacked up.
+        // Solution is: register or update one single <SaveFileName>_Backup entry in Campaign.json with "<InGameName>_Backup" as its display name.
+        try
+        {
+            string? dir = Path.GetDirectoryName(savePath);
+            if (string.IsNullOrWhiteSpace(dir) || !Directory.Exists(dir)) return;
+            string? campaignJson = Directory.GetFiles(dir, "Campaign.json", SearchOption.TopDirectoryOnly).FirstOrDefault();
+            if (string.IsNullOrWhiteSpace(campaignJson) || !File.Exists(campaignJson)) return;
+
+            string origStem = Path.GetFileNameWithoutExtension(savePath);
+            string bakStem = Path.GetFileNameWithoutExtension(backupPath);
+            if (origStem.Equals(bakStem, StringComparison.OrdinalIgnoreCase)) return;
+
+            var root = JObject.Parse(File.ReadAllText(campaignJson, Encoding.UTF8));
+            if (root["Saves"] is not JArray saves) return;
+
+            JObject? origEntry = null;
+            int origIdx = -1;
+            int existingBakIdx = -1;
+            for (int i = 0; i < saves.Count; i++)
+            {
+                if (saves[i] is not JObject obj) continue;
+                string sfn = obj["SaveFileName"]?.Value<string>() ?? "";
+                if (sfn.Equals(origStem, StringComparison.OrdinalIgnoreCase)) { origEntry = obj; origIdx = i; }
+                else if (sfn.Equals(bakStem, StringComparison.OrdinalIgnoreCase)) { existingBakIdx = i; }
+            }
+            if (origEntry == null) return;
+
+            var bakEntry = (JObject)origEntry.DeepClone();
+            bakEntry["SaveFileName"] = bakStem;
+            string origName = origEntry["Name"]?.Value<string>() ?? origStem;
+            if (origName.EndsWith("_Backup", StringComparison.OrdinalIgnoreCase))
+                origName = origName[..^"_Backup".Length];
+            bakEntry["Name"] = origName + "_Backup";
+
+            if (existingBakIdx >= 0) saves[existingBakIdx] = bakEntry;
+            else saves.Insert(Math.Min(origIdx + 1, saves.Count), bakEntry);
+
+            string tmpJson = campaignJson + ".tmp_write";
+            File.WriteAllText(tmpJson, root.ToString(Formatting.Indented), Encoding.UTF8);
+            File.Move(tmpJson, campaignJson, overwrite: true);
+        }
+        catch { }
+    }
+
+    private static string CreateBackupAndWriteAtomically(string savePath, byte[] output, bool skipBackup = false)
     {
         EnsureSaveWritable(savePath);
 
-        string dir = Path.GetDirectoryName(savePath) ?? AppContext.BaseDirectory;
-        string stem = Path.GetFileNameWithoutExtension(savePath);
-        string stamp = DateTime.Now.ToString("yyyyMMdd_HHmmss");
-        string backupPath = Path.Combine(dir, $"{stem}.bak_{stamp}.sav");
-        File.Copy(savePath, backupPath, overwrite: true);
+        // Issue/bug is: writing timestamped .bak_*.sav files on every save or mech edit created a stack of backup saves in-game.
+        // Solution is: keep one single <SaveName>_Backup.sav per save (named "<InGameName>_Backup" in Campaign.json) and snapshot once per loaded editing session.
+        string backupPath = GetSingleBackupPath(savePath);
+        if (!skipBackup && !Path.GetFullPath(savePath).Equals(Path.GetFullPath(backupPath), StringComparison.OrdinalIgnoreCase))
+        {
+            string fullKey = Path.GetFullPath(savePath);
+            bool needSnapshot;
+            lock (SessionBackupLock)
+            {
+                needSnapshot = SessionBackedUpSaves.Add(fullKey) || !File.Exists(backupPath);
+            }
+            if (needSnapshot)
+            {
+                File.Copy(savePath, backupPath, overwrite: true);
+                SyncBackupInCampaignJson(savePath, backupPath);
+            }
+        }
 
         string tmpPath = savePath + ".tmp_write";
         try
@@ -2305,7 +2549,14 @@ internal static class Mw5SaveService
         string stem = Path.GetFileNameWithoutExtension(savePath);
         if (string.IsNullOrWhiteSpace(dir) || !Directory.Exists(dir)) return list;
 
-        foreach (string fp in Directory.GetFiles(dir, $"{stem}.bak_*.sav", SearchOption.TopDirectoryOnly))
+        var candidates = new List<string>();
+        string singleBak = GetSingleBackupPath(savePath);
+        if (File.Exists(singleBak)) candidates.Add(singleBak);
+        candidates.AddRange(Directory.GetFiles(dir, $"{stem}.bak_*.sav", SearchOption.TopDirectoryOnly));
+        string legacySavBak = Path.Combine(dir, $"{stem}.sav.bak");
+        if (File.Exists(legacySavBak)) candidates.Add(legacySavBak);
+
+        foreach (string fp in candidates.Distinct(StringComparer.OrdinalIgnoreCase))
         {
             var fi = new FileInfo(fp);
             list.Add(new
@@ -2328,30 +2579,35 @@ internal static class Mw5SaveService
 
         string saveDir = Path.GetFullPath(Path.GetDirectoryName(savePath) ?? "");
         string bakDir = Path.GetFullPath(Path.GetDirectoryName(backupPath) ?? "");
-        if (!saveDir.Equals(bakDir, StringComparison.OrdinalIgnoreCase) || !Path.GetFileName(backupPath).Contains(".bak_", StringComparison.OrdinalIgnoreCase))
-            throw new InvalidOperationException("Backup file must be a valid .bak_ file in the same save folder.");
+        string bakName = Path.GetFileName(backupPath);
+        bool validBak = bakName.EndsWith("_Backup.sav", StringComparison.OrdinalIgnoreCase) || bakName.EndsWith(".sav.bak", StringComparison.OrdinalIgnoreCase) || bakName.Contains(".bak_", StringComparison.OrdinalIgnoreCase);
+        if (!saveDir.Equals(bakDir, StringComparison.OrdinalIgnoreCase) || !validBak)
+            throw new InvalidOperationException("Backup file must be a valid backup file in the same save folder.");
 
         EnsureSaveWritable(savePath);
         byte[] restoredBytes = File.ReadAllBytes(backupPath);
-        return CreateBackupAndWriteAtomically(savePath, restoredBytes);
+        return CreateBackupAndWriteAtomically(savePath, restoredBytes, skipBackup: true);
     }
 
-    public static int PruneOldBackups(string savePath, int keepLatest = 3)
+    public static int PruneOldBackups(string savePath, int keepLatest = 0)
     {
         if (string.IsNullOrWhiteSpace(savePath)) return 0;
         string? dir = Path.GetDirectoryName(savePath);
         string stem = Path.GetFileNameWithoutExtension(savePath);
         if (string.IsNullOrWhiteSpace(dir) || !Directory.Exists(dir)) return 0;
 
+        // Issue/bug is: old v1.0.0/v1.0.1 timestamped .bak_*.sav files stayed behind in SaveGames and showed up in MW5.
+        // Solution is: remove all legacy .bak_*.sav and .sav.bak files while keeping the single <SaveName>_Backup.sav intact.
         var files = Directory.GetFiles(dir, $"{stem}.bak_*.sav", SearchOption.TopDirectoryOnly)
             .Select(f => new FileInfo(f))
-            .OrderByDescending(fi => fi.LastWriteTimeUtc)
             .ToList();
+        string legacySavBak = Path.Combine(dir, $"{stem}.sav.bak");
+        if (File.Exists(legacySavBak)) files.Add(new FileInfo(legacySavBak));
 
         int deleted = 0;
-        for (int i = Math.Max(1, keepLatest); i < files.Count; i++)
+        foreach (var fi in files)
         {
-            try { files[i].Delete(); deleted++; } catch { }
+            try { fi.Delete(); deleted++; } catch { }
         }
         return deleted;
     }
@@ -2724,15 +2980,15 @@ internal static class Program
             if (method == "POST" && path == "/api/browse")
             {
                 var req = ParseJObjectOrEmpty(ReadBody(ctx.Request));
-                string? picked = OpenWindowsFolderDialog(req["title"]?.Value<string>() ?? "Select Folder", req["initialPath"]?.Value<string>() ?? "");
-                WriteJson(ctx.Response, 200, new { path = picked ?? "", cancelled = string.IsNullOrWhiteSpace(picked) });
+                var (picked, err) = OpenWindowsFolderDialog(req["title"]?.Value<string>() ?? "Select Folder", req["initialPath"]?.Value<string>() ?? "");
+                WriteJson(ctx.Response, 200, new { path = picked ?? "", cancelled = string.IsNullOrWhiteSpace(picked), error = err ?? "" });
                 return;
             }
             if (method == "POST" && path == "/api/browse-file")
             {
                 var req = ParseJObjectOrEmpty(ReadBody(ctx.Request));
-                string? picked = OpenWindowsFileDialog(req["title"]?.Value<string>() ?? "Select MW5 Save File (.sav)", req["initialPath"]?.Value<string>() ?? GetDefaultSaveGamesDir(), "MW5 Save Files (*.sav)|*.sav|All Files (*.*)|*.*");
-                WriteJson(ctx.Response, 200, new { path = picked ?? "", cancelled = string.IsNullOrWhiteSpace(picked) });
+                var (picked, err) = OpenWindowsFileDialog(req["title"]?.Value<string>() ?? "Select MW5 Save File (.sav)", req["initialPath"]?.Value<string>() ?? GetDefaultSaveGamesDir(), "MW5 Save Files (*.sav)|*.sav|All Files (*.*)|*.*");
+                WriteJson(ctx.Response, 200, new { path = picked ?? "", cancelled = string.IsNullOrWhiteSpace(picked), error = err ?? "" });
                 return;
             }
             if (method == "GET" && path == "/api/saves")
@@ -3136,19 +3392,95 @@ internal static class Program
 
     private static object ListRecentSaves()
     {
+        // Issue/bug is: recent saves dropdown listed raw hex filenames plus 0 KB contacts/metadata system saves from SaveGames root.
+        // Solution is: filter out non-campaign system saves and read Campaign.json in each save folder to display real in-game company and save names.
         string root = GetDefaultSaveGamesDir();
         var list = new List<object>();
         if (Directory.Exists(root))
         {
+            string fullRoot = Path.GetFullPath(root).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            var campaignMetaCache = new Dictionary<string, (string Company, Dictionary<string, string> SaveNames)>(StringComparer.OrdinalIgnoreCase);
+
+            (string Company, Dictionary<string, string> SaveNames) GetCampaignMeta(string dir)
+            {
+                if (campaignMetaCache.TryGetValue(dir, out var cached)) return cached;
+                string company = "";
+                var names = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                try
+                {
+                    string? cj = Directory.GetFiles(dir, "Campaign.json", SearchOption.TopDirectoryOnly).FirstOrDefault();
+                    if (!string.IsNullOrWhiteSpace(cj) && File.Exists(cj))
+                    {
+                        var jobj = JObject.Parse(File.ReadAllText(cj, Encoding.UTF8));
+                        company = (jobj["Name"]?.Value<string>() ?? "").Trim();
+                        if (jobj["Saves"] is JArray arr)
+                        {
+                            foreach (var tok in arr)
+                            {
+                                if (tok is not JObject so) continue;
+                                string sfn = (so["SaveFileName"]?.Value<string>() ?? "").Trim();
+                                string sn = (so["Name"]?.Value<string>() ?? "").Trim();
+                                if (!string.IsNullOrWhiteSpace(sfn) && !string.IsNullOrWhiteSpace(sn))
+                                    names[sfn] = sn;
+                            }
+                        }
+                    }
+                }
+                catch { }
+                var entry = (company, names);
+                campaignMetaCache[dir] = entry;
+                return entry;
+            }
+
             var files = Directory.EnumerateFiles(root, "*.sav", SearchOption.AllDirectories)
-                .Where(f => !f.Contains(".bak_", StringComparison.OrdinalIgnoreCase))
+                .Where(f =>
+                {
+                    string name = Path.GetFileName(f);
+                    if (name.Contains(".bak_", StringComparison.OrdinalIgnoreCase)) return false;
+                    if (name.EndsWith("_Backup.sav", StringComparison.OrdinalIgnoreCase)) return false;
+                    if (name.StartsWith("blocked_contacts_", StringComparison.OrdinalIgnoreCase)) return false;
+                    if (name.StartsWith("saved_contacts_", StringComparison.OrdinalIgnoreCase)) return false;
+                    if (name.Equals("UserSaveMetaData.sav", StringComparison.OrdinalIgnoreCase)) return false;
+                    return true;
+                })
                 .Select(f => new FileInfo(f))
+                .Where(fi =>
+                {
+                    if (fi.Length < 10240)
+                    {
+                        string? d = fi.DirectoryName;
+                        if (string.IsNullOrWhiteSpace(d)) return false;
+                        string normDir = Path.GetFullPath(d).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+                        if (normDir.Equals(fullRoot, StringComparison.OrdinalIgnoreCase)) return false;
+                    }
+                    return true;
+                })
                 .OrderByDescending(fi => fi.LastWriteTimeUtc)
                 .Take(40);
 
             foreach (var fi in files)
             {
-                list.Add(new { path = fi.FullName, fileName = fi.Name, folder = fi.Directory?.Name ?? "", sizeKb = Math.Round(fi.Length / 1024.0, 1), modified = fi.LastWriteTime.ToString("yyyy-MM-dd HH:mm") });
+                string dir = fi.DirectoryName ?? "";
+                string stem = Path.GetFileNameWithoutExtension(fi.Name);
+                var (company, saveNames) = string.IsNullOrWhiteSpace(dir) ? ("", new Dictionary<string, string>()) : GetCampaignMeta(dir);
+                saveNames.TryGetValue(stem, out string? inGameName);
+                string displayName = "";
+                if (!string.IsNullOrWhiteSpace(inGameName))
+                    displayName = !string.IsNullOrWhiteSpace(company) ? $"{company} - {inGameName}" : inGameName;
+                else if (!string.IsNullOrWhiteSpace(company))
+                    displayName = $"{company} - {fi.Name}";
+
+                list.Add(new
+                {
+                    path = fi.FullName,
+                    fileName = fi.Name,
+                    folder = fi.Directory?.Name ?? "",
+                    companyName = company,
+                    inGameName = inGameName ?? "",
+                    displayName,
+                    sizeKb = Math.Round(fi.Length / 1024.0, 1),
+                    modified = fi.LastWriteTime.ToString("yyyy-MM-dd HH:mm")
+                });
             }
         }
         return new { saveRoot = root, saves = list };
@@ -3192,33 +3524,62 @@ internal static class Program
             catch { }
         }
 
-        return new { appVersion = "Bay9 v1.0.1 (MW5 Mod Scanner + Native Save Editor)", hasCachedCatalog = hasCached, cachedCount, cachedAt, platforms };
+        return new { appVersion = "Bay9 v1.0.2 (MW5 Mod Scanner + Native Save Editor)", hasCachedCatalog = hasCached, cachedCount, cachedAt, platforms };
     }
 
-    private static string? OpenWindowsFolderDialog(string title, string initialPath)
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern bool SetForegroundWindow(IntPtr hWnd);
+
+    // Issue/bug is: placing the WinForms owner window at (-32000, -32000) caused FolderBrowserDialog and OpenFileDialog to open off-screen or behind the browser, and empty catch blocks hid failures.
+    // Solution is: use a centered transparent TopMost owner window with SetForegroundWindow, enable visual styles, and return any dialog error cleanly.
+    private static int _visualStylesInitialized = 0;
+
+    private static void EnsureVisualStylesOnce()
+    {
+        // Issue/bug is: calling Application.EnableVisualStyles() on every Browse click can throw after the first WinForms handle is created.
+        // Solution is: run EnableVisualStyles at most once per process.
+        if (Interlocked.Exchange(ref _visualStylesInitialized, 1) == 0)
+        {
+            try { System.Windows.Forms.Application.EnableVisualStyles(); } catch { }
+        }
+    }
+
+    private static System.Windows.Forms.Form CreateDialogOwner()
+    {
+        var owner = new System.Windows.Forms.Form
+        {
+            TopMost = true,
+            Opacity = 0.0,
+            FormBorderStyle = System.Windows.Forms.FormBorderStyle.None,
+            StartPosition = System.Windows.Forms.FormStartPosition.CenterScreen,
+            Size = new System.Drawing.Size(1, 1),
+            ShowInTaskbar = false
+        };
+        owner.Show();
+        owner.Activate();
+        SetForegroundWindow(owner.Handle);
+        return owner;
+    }
+
+    private static (string? Path, string? Error) OpenWindowsFolderDialog(string title, string initialPath)
     {
         string? result = null;
+        string? error = null;
         var t = new Thread(() =>
         {
             try
             {
-                using var owner = new System.Windows.Forms.Form
-                {
-                    TopMost = true,
-                    StartPosition = System.Windows.Forms.FormStartPosition.Manual,
-                    Location = new System.Drawing.Point(-32000, -32000),
-                    Size = new System.Drawing.Size(1, 1),
-                    ShowInTaskbar = false
-                };
-                owner.Show();
-                owner.Activate();
+                EnsureVisualStylesOnce();
+                using var owner = CreateDialogOwner();
                 using var dlg = new System.Windows.Forms.FolderBrowserDialog
                 {
                     Description = title,
-                    UseDescriptionForTitle = true
+                    UseDescriptionForTitle = true,
+                    AutoUpgradeEnabled = true
                 };
                 if (!string.IsNullOrWhiteSpace(initialPath) && Directory.Exists(initialPath))
                 {
+                    dlg.InitialDirectory = initialPath;
                     dlg.SelectedPath = initialPath;
                 }
                 if (dlg.ShowDialog(owner) == System.Windows.Forms.DialogResult.OK)
@@ -3227,36 +3588,34 @@ internal static class Program
                 }
                 owner.Close();
             }
-            catch { }
+            catch (Exception ex)
+            {
+                error = ex.Message;
+            }
         });
         t.SetApartmentState(ApartmentState.STA);
         t.Start();
         t.Join();
-        return result;
+        return (result, error);
     }
 
-    private static string? OpenWindowsFileDialog(string title, string initialDir, string filter)
+    private static (string? Path, string? Error) OpenWindowsFileDialog(string title, string initialDir, string filter)
     {
         string? result = null;
+        string? error = null;
         var t = new Thread(() =>
         {
             try
             {
-                using var owner = new System.Windows.Forms.Form
-                {
-                    TopMost = true,
-                    StartPosition = System.Windows.Forms.FormStartPosition.Manual,
-                    Location = new System.Drawing.Point(-32000, -32000),
-                    Size = new System.Drawing.Size(1, 1),
-                    ShowInTaskbar = false
-                };
-                owner.Show();
-                owner.Activate();
+                EnsureVisualStylesOnce();
+                using var owner = CreateDialogOwner();
                 using var dlg = new System.Windows.Forms.OpenFileDialog
                 {
                     Title = title,
                     Filter = filter,
-                    RestoreDirectory = true
+                    RestoreDirectory = true,
+                    AutoUpgradeEnabled = true,
+                    CheckFileExists = true
                 };
                 if (!string.IsNullOrWhiteSpace(initialDir) && Directory.Exists(initialDir))
                 {
@@ -3268,12 +3627,15 @@ internal static class Program
                 }
                 owner.Close();
             }
-            catch { }
+            catch (Exception ex)
+            {
+                error = ex.Message;
+            }
         });
         t.SetApartmentState(ApartmentState.STA);
         t.Start();
         t.Join();
-        return result;
+        return (result, error);
     }
 
     private static int RunCli(string[] args)

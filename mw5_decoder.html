@@ -526,7 +526,7 @@
           <span class="set-lbl">Personal Notes</span>
           <button type="button" id="exportNotesBtn" class="mw-btn small">Export JSON</button>
         </div>
-        <div style="border-top:1px solid var(--border); padding-top:8px; font-size: 0.81rem; color:var(--muted); font-family:var(--mono); line-height:1.45;">v1.0.1 &copy; 2026 Batboy Supreme<br/>CUE4Parse (Apache 2.0) | Newtonsoft.Json (MIT)</div>
+        <div style="border-top:1px solid var(--border); padding-top:8px; font-size: 0.81rem; color:var(--muted); font-family:var(--mono); line-height:1.45;">v1.0.2 &copy; 2026 Batboy Supreme<br/>CUE4Parse (Apache 2.0) | Newtonsoft.Json (MIT)</div>
       </div>
     </div>
   </header>
@@ -1215,6 +1215,7 @@
     if (!IS_HOSTED) return;
     try {
       const d = await (await fetch("/api/browse", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ title, initialPath: targetInput.value.trim() }) })).json();
+      if (d.error) { showToast("Browse failed: " + d.error); return; }
       if (d.path) { targetInput.value = d.path; if (targetInput === els.gameDirInput && !els.modsDirInput.value.trim()) els.modsDirInput.value = d.path.replace(/[\\/]+$/, "") + "\\Mods"; updateScanButtons(); }
     } catch (e) { showToast("Browse failed: " + e.message); }
   }
@@ -1292,7 +1293,10 @@
       if (!saves.length) { els.recentSavesSelect.innerHTML = '<option value="">No .sav files auto-detected (use Browse .sav)</option>'; return; }
       for (const s of saves) {
         const opt = document.createElement("option");
-        opt.value = s.path; opt.textContent = `${s.modified} | ${s.folder}\\${s.fileName} (${s.sizeKb} KB)`;
+        opt.value = s.path;
+        const lbl = s.displayName ? s.displayName : `${s.folder}\\${s.fileName}`;
+        opt.textContent = `${s.modified} | ${lbl} (${s.sizeKb} KB)`;
+        opt.title = `${s.folder}\\${s.fileName}`;
         els.recentSavesSelect.appendChild(opt);
       }
     } catch { els.recentSavesSelect.innerHTML = '<option value="">Use Browse .sav to locate save</option>'; }
@@ -1301,7 +1305,12 @@
   els.browseSavBtn.addEventListener("click", async () => {
     if (!IS_HOSTED) return;
     try {
-      const d = await (await fetch("/api/browse-file", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ title: "Select MW5 Save File (.sav)" }) })).json();
+      // Issue/bug is: Browse .sav always opened in the default SaveGames root even when a save from another folder was already selected.
+      // Solution is: pass the currently selected save's parent directory as initialPath when available.
+      const curSav = (els.recentSavesSelect.value || state.savePath || "").trim();
+      const initDir = curSav ? curSav.replace(/[\\/][^\\/]+$/, "") : "";
+      const d = await (await fetch("/api/browse-file", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ title: "Select MW5 Save File (.sav)", initialPath: initDir }) })).json();
+      if (d.error) { showToast("Browse failed: " + d.error); return; }
       if (d.path) {
         const opt = document.createElement("option"); opt.value = d.path; opt.textContent = d.path;
         els.recentSavesSelect.insertBefore(opt, els.recentSavesSelect.firstChild);
