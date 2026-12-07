@@ -328,6 +328,9 @@ internal static class Mw5SaveService
         // Issue/bug is: mechs moved to Cold Storage in v1.0.0/v1.0.1 had slot=0 in MechStorageList without EMechLoadoutType::ColdStorageLoadout, causing MW5 to drop them back into the Active MechBay on load.
         // Solution is: automatically stamp EMechLoadoutType::ColdStorageLoadout onto any owned slot-0 mech missing the tag on save.
         output = RepairUntaggedColdStorageMechs(output);
+        // Issue/bug is: already-outfitted Bay9-added mechs in YAML saves were missing YAML_VANILLA_COUNTERWEIGHT_SLOT / YAML_VANILLA_UAVCOMPONENT in CenterTorso and broke on mission spawn.
+        // Solution is: repair any owned mech missing that hidden CenterTorso slot when saving a YAML save.
+        output = RepairYamlCounterweightOnOwnedMechs(output);
 
         string backupPath = CreateBackupAndWriteAtomically(req.SavePath, output);
 
@@ -1032,6 +1035,31 @@ internal static class Mw5SaveService
         // Copy an existing SkinCustomization block so added mechs arrive painted instead of bare primer
         byte[]? skinPropBytes = ExtractFirstSkinCustomizationProp(orig, mp, insertOffset);
 
+        // Issue/bug is: Bay9-added mechs in YAML saves lacked YAML's hidden CenterTorso YAML_VANILLA_COUNTERWEIGHT_SLOT / YAML_VANILLA_UAVCOMPONENT, causing under-map spawns and missing HUD in missions.
+        // Solution is: detect YAML saves and automatically include YAML_VANILLA_COUNTERWEIGHT_SLOT -> YAML_VANILLA_UAVCOMPONENT in CenterTorso on new mechs.
+        bool isYamlSave = IndexOfAscii(orig, "YAML_VANILLA_COUNTERWEIGHT_SLOT\0", 0) >= 0;
+        if (isYamlSave)
+        {
+            bool hasUav = bp.PartEquipment.Any(pe => pe.SlottedEquipment.Any(s => string.Equals(s.SlotTypeName, "YAML_VANILLA_COUNTERWEIGHT_SLOT", StringComparison.OrdinalIgnoreCase)));
+            if (!hasUav)
+            {
+                var ct = bp.PartEquipment.FirstOrDefault(pe => string.Equals(pe.MechPartEnum, "EMechParts::CenterTorso", StringComparison.OrdinalIgnoreCase));
+                if (ct == null)
+                {
+                    ct = new StockMechPartEquip { MechPartEnum = "EMechParts::CenterTorso" };
+                    bp.PartEquipment.Insert(0, ct);
+                }
+                ct.SlottedEquipment.Add(new StockMechEquipSlot
+                {
+                    SlotId = ct.SlottedEquipment.Count,
+                    SlotTypeAssetType = "MWSlotTypeDataAsset",
+                    SlotTypeName = "YAML_VANILLA_COUNTERWEIGHT_SLOT",
+                    EquipAssetType = "MWAmmoDataAsset",
+                    EquipId = "YAML_VANILLA_UAVCOMPONENT"
+                });
+            }
+        }
+
         // Build fresh GUID + native ActorSaveData wrapper
         byte[] newGuid = Guid.NewGuid().ToByteArray();
         byte[] newWrapper = BuildMechActorSaveData(newGuid, bp, ownerPath, skinPropBytes, coldStorage: !preferActiveBay);
@@ -1215,6 +1243,275 @@ internal static class Mw5SaveService
             current = ToggleMechColdStorageTag(current, g, setColdStorage: true);
         }
         return current;
+    }
+
+    private static int FindStructPropSizeOffset(byte[] data, string propName, int start, int end, out int payloadStart, out int payloadEnd)
+    {
+        payloadStart = -1;
+        payloadEnd = -1;
+        int pos = IndexOfAscii(data, propName + "\0", start);
+        if (pos < start || pos >= end) return -1;
+        int p = pos + propName.Length + 1;
+        if (ReadFString(data, ref p) != "StructProperty" || p + 8 >= end) return -1;
+        int sizeOff = p;
+        ulong sz = BitConverter.ToUInt64(data, sizeOff);
+        p += 8;
+        _ = ReadFString(data, ref p); // struct type
+        p += 17; // 16-byte guid + 1-byte flag
+        if (p + (long)sz > end) return -1;
+        payloadStart = p;
+        payloadEnd = p + (int)sz;
+        return sizeOff;
+    }
+
+    private static byte[] BuildYamlCounterweightSlotElement(int slotId)
+    {
+        byte[] stPat = PropStruct("PrimaryAssetType", "PrimaryAssetType", Concat(PropName("Name", "MWSlotTypeDataAsset"), FStr("None")));
+        byte[] stPan = PropName("PrimaryAssetName", "YAML_VANILLA_COUNTERWEIGHT_SLOT");
+        byte[] stId = PropStruct("SlotTypeAssetId", "SlotTypeDataAssetId", Concat(PropStruct("ID", "PrimaryAssetId", Concat(stPat, stPan, FStr("None"))), FStr("None")));
+
+        byte[] eqPat = PropStruct("PrimaryAssetType", "PrimaryAssetType", Concat(PropName("Name", "MWAmmoDataAsset"), FStr("None")));
+        byte[] eqPan = PropName("PrimaryAssetName", "YAML_VANILLA_UAVCOMPONENT");
+        byte[] eqId = PropStruct("EquipmentId", "EquipmentDataAssetId", Concat(PropStruct("ID", "PrimaryAssetId", Concat(eqPat, eqPan, FStr("None"))), FStr("None")));
+        byte[] eqData = PropStruct("EquipmentData", "EquipmentData", Concat(eqId, PropEnum("HealthState", "EMWHealthState", "EMWHealthState::Healthy"), FStr("None")));
+
+        return Concat(PropInt32("SlotId", slotId), stId, eqData, FStr("None"));
+    }
+
+    private static byte[] RepairYamlCounterweightOnOwnedMechs(byte[] orig)
+    {
+        if (IndexOfAscii(orig, "YAML_VANILLA_COUNTERWEIGHT_SLOT\0", 0) < 0) return orig;
+
+        byte[] current = orig;
+        for (int pass = 0; pass < 128; pass++)
+        {
+            byte[]? next = InjectYamlCounterweightIntoFirstMissingOwnedMech(current);
+            if (next == null) break;
+            current = next;
+        }
+        return current;
+    }
+
+    private static byte[]? InjectYamlCounterweightIntoFirstMissingOwnedMech(byte[] orig)
+    {
+        int pmdName = IndexOfAscii(orig, "PersistentModelData\0", 0);
+        if (pmdName < 0) return null;
+        int pmdArr = IndexOfAscii(orig, "ArrayProperty\0", pmdName);
+        if (pmdArr < 0) return null;
+        int pmdOuterSizeOffset = pmdArr + "ArrayProperty\0".Length;
+        ulong oldPmdOuter = BitConverter.ToUInt64(orig, pmdOuterSizeOffset);
+        int p = pmdOuterSizeOffset + 8;
+        _ = ReadFString(orig, ref p);
+        p += 1;
+        int pmdInnerCountOffset = p;
+        uint oldPmdInner = BitConverter.ToUInt32(orig, pmdInnerCountOffset);
+
+        int ssName = IndexOfAscii(orig, "SaveStateModel\0", pmdInnerCountOffset);
+        if (ssName < 0) return null;
+        int ssOp = IndexOfAscii(orig, "ObjectProperty\0", ssName);
+        if (ssOp < 0) return null;
+        int ssSizeOffset = ssOp + "ObjectProperty\0".Length;
+        ulong oldSsSize = BitConverter.ToUInt64(orig, ssSizeOffset);
+
+        int mlw = IndexOfAscii(orig, "MechLoadoutWrappers\0", ssSizeOffset);
+        if (mlw < 0) return null;
+        int mp = mlw + "MechLoadoutWrappers\0".Length;
+        if (ReadFString(orig, ref mp) != "ArrayProperty") return null;
+        int arrSizeOffset = mp;
+        ulong oldArrSize = BitConverter.ToUInt64(orig, arrSizeOffset);
+        mp += 8;
+        _ = ReadFString(orig, ref mp);
+        mp += 1;
+        int count = BitConverter.ToInt32(orig, mp);
+        mp += 4;
+        _ = ReadFString(orig, ref mp);
+        _ = ReadFString(orig, ref mp);
+        int innerSizeOffset = mp;
+        ulong oldInnerSize = BitConverter.ToUInt64(orig, innerSizeOffset);
+        mp += 8;
+        _ = ReadFString(orig, ref mp);
+        mp += 17;
+
+        int cur = mp;
+        for (int i = 0; i < count && i < 512 && cur < orig.Length; i++)
+        {
+            int bd = IndexOfAscii(orig, "ByteData\0", cur);
+            if (bd < 0) break;
+            int q = bd + "ByteData\0".Length;
+            if (ReadFString(orig, ref q) != "ArrayProperty" || q + 8 >= orig.Length) break;
+            int bdOuterOffset = q;
+            ulong oldBdOuter = BitConverter.ToUInt64(orig, bdOuterOffset);
+            q += 8;
+            _ = ReadFString(orig, ref q);
+            q += 1;
+            int bdInnerOffset = q;
+            int oldBdInner = BitConverter.ToInt32(orig, bdInnerOffset);
+            q += 4;
+            int blobStart = q;
+            int blobEnd = blobStart + oldBdInner;
+            if (oldBdInner <= 0 || blobEnd > orig.Length) break;
+            cur = blobEnd;
+
+            int mltPos = IndexOfAscii(orig, "MarketLoadout", blobStart);
+            if (mltPos >= blobStart && mltPos < blobEnd) continue;
+            int uavPos = IndexOfAscii(orig, "YAML_VANILLA_COUNTERWEIGHT_SLOT\0", blobStart);
+            if (uavPos >= blobStart && uavPos < blobEnd) continue;
+
+            int mimSizeOff = FindStructPropSizeOffset(orig, "MarketItemMech", blobStart, blobEnd, out int mimStart, out int mimEnd);
+            if (mimSizeOff < 0) continue;
+            int itemSizeOff = FindStructPropSizeOffset(orig, "Item", mimStart, mimEnd, out int itemStart, out int itemEnd);
+            if (itemSizeOff < 0) continue;
+            int dataSizeOff = FindStructPropSizeOffset(orig, "ItemData", itemStart, itemEnd, out int dataStart, out int dataEnd);
+            if (dataSizeOff < 0) continue;
+
+            int eqSizeOff = FindStructPropSizeOffset(orig, "Equipment", dataStart, dataEnd, out int eqStart, out int eqEnd);
+            if (eqSizeOff < 0)
+            {
+                // Case B: Stripped mech with no Equipment struct yet -> insert full Equipment struct right before ItemData's trailing None (9 bytes)
+                int insertAt = dataEnd - 9;
+                if (insertAt <= dataStart) continue;
+                var ctPart = new List<StockMechPartEquip>
+                {
+                    new StockMechPartEquip
+                    {
+                        MechPartEnum = "EMechParts::CenterTorso",
+                        SlottedEquipment = new List<StockMechEquipSlot>
+                        {
+                            new StockMechEquipSlot
+                            {
+                                SlotId = 0,
+                                SlotTypeAssetType = "MWSlotTypeDataAsset",
+                                SlotTypeName = "YAML_VANILLA_COUNTERWEIGHT_SLOT",
+                                EquipAssetType = "MWAmmoDataAsset",
+                                EquipId = "YAML_VANILLA_UAVCOMPONENT"
+                            }
+                        }
+                    }
+                };
+                byte[] eqBytes = BuildMechLoadoutEquipment(ctPart);
+                long delta = eqBytes.LongLength;
+                byte[] res = new byte[orig.LongLength + delta];
+                Buffer.BlockCopy(orig, 0, res, 0, insertAt);
+                Buffer.BlockCopy(eqBytes, 0, res, insertAt, eqBytes.Length);
+                Buffer.BlockCopy(orig, insertAt, res, insertAt + eqBytes.Length, orig.Length - insertAt);
+
+                WriteUInt64(res, pmdOuterSizeOffset, checked((ulong)((long)oldPmdOuter + delta)));
+                WriteUInt32(res, pmdInnerCountOffset, checked((uint)((long)oldPmdInner + delta)));
+                WriteUInt64(res, ssSizeOffset, checked((ulong)((long)oldSsSize + delta)));
+                WriteUInt64(res, arrSizeOffset, checked((ulong)((long)oldArrSize + delta)));
+                WriteUInt64(res, innerSizeOffset, checked((ulong)((long)oldInnerSize + delta)));
+                WriteUInt64(res, bdOuterOffset, checked((ulong)((long)oldBdOuter + delta)));
+                WriteUInt32(res, bdInnerOffset, checked((uint)((long)oldBdInner + delta)));
+                WriteUInt64(res, mimSizeOff, checked((ulong)((long)BitConverter.ToUInt64(orig, mimSizeOff) + delta)));
+                WriteUInt64(res, itemSizeOff, checked((ulong)((long)BitConverter.ToUInt64(orig, itemSizeOff) + delta)));
+                WriteUInt64(res, dataSizeOff, checked((ulong)((long)BitConverter.ToUInt64(orig, dataSizeOff) + delta)));
+                return res;
+            }
+
+            // Case A: Outfitted mech that already has Equipment -> find MechPartEquipment array and append to CenterTorso SlottedEquipment
+            int mpePos = IndexOfAscii(orig, "MechPartEquipment\0", eqStart);
+            if (mpePos < eqStart || mpePos >= eqEnd) continue;
+            int ep = mpePos + "MechPartEquipment\0".Length;
+            if (ReadFString(orig, ref ep) != "ArrayProperty" || ep + 8 >= eqEnd) continue;
+            int mpeOuterOff = ep;
+            ulong oldMpeOuter = BitConverter.ToUInt64(orig, mpeOuterOff);
+            ep += 8;
+            _ = ReadFString(orig, ref ep);
+            ep += 1;
+            int mpeCountOff = ep;
+            int mpeCount = BitConverter.ToInt32(orig, mpeCountOff);
+            ep += 4;
+            _ = ReadFString(orig, ref ep);
+            _ = ReadFString(orig, ref ep);
+            int mpeInnerOff = ep;
+            ulong oldMpeInner = BitConverter.ToUInt64(orig, mpeInnerOff);
+            ep += 8;
+            _ = ReadFString(orig, ref ep);
+            ep += 17;
+            int mpeEnd = ep + (int)oldMpeInner;
+            if (mpeEnd > eqEnd) continue;
+
+            int ctEnumPos = IndexOfAscii(orig, "EMechParts::CenterTorso\0", ep);
+            if (ctEnumPos >= ep && ctEnumPos < mpeEnd)
+            {
+                int sePos = IndexOfAscii(orig, "SlottedEquipment\0", ctEnumPos);
+                if (sePos < ctEnumPos || sePos >= mpeEnd) continue;
+                int sp = sePos + "SlottedEquipment\0".Length;
+                if (ReadFString(orig, ref sp) != "ArrayProperty" || sp + 8 >= mpeEnd) continue;
+                int seOuterOff = sp;
+                ulong oldSeOuter = BitConverter.ToUInt64(orig, seOuterOff);
+                sp += 8;
+                _ = ReadFString(orig, ref sp);
+                sp += 1;
+                int seCountOff = sp;
+                int seCount = BitConverter.ToInt32(orig, seCountOff);
+                sp += 4;
+                _ = ReadFString(orig, ref sp);
+                _ = ReadFString(orig, ref sp);
+                int seInnerOff = sp;
+                ulong oldSeInner = BitConverter.ToUInt64(orig, seInnerOff);
+                sp += 8;
+                _ = ReadFString(orig, ref sp);
+                sp += 17;
+                int insertAt = sp + (int)oldSeInner;
+                if (insertAt > mpeEnd) continue;
+
+                byte[] slotElem = BuildYamlCounterweightSlotElement(seCount);
+                long delta = slotElem.LongLength;
+                byte[] res = new byte[orig.LongLength + delta];
+                Buffer.BlockCopy(orig, 0, res, 0, insertAt);
+                Buffer.BlockCopy(slotElem, 0, res, insertAt, slotElem.Length);
+                Buffer.BlockCopy(orig, insertAt, res, insertAt + slotElem.Length, orig.Length - insertAt);
+
+                WriteUInt64(res, pmdOuterSizeOffset, checked((ulong)((long)oldPmdOuter + delta)));
+                WriteUInt32(res, pmdInnerCountOffset, checked((uint)((long)oldPmdInner + delta)));
+                WriteUInt64(res, ssSizeOffset, checked((ulong)((long)oldSsSize + delta)));
+                WriteUInt64(res, arrSizeOffset, checked((ulong)((long)oldArrSize + delta)));
+                WriteUInt64(res, innerSizeOffset, checked((ulong)((long)oldInnerSize + delta)));
+                WriteUInt64(res, bdOuterOffset, checked((ulong)((long)oldBdOuter + delta)));
+                WriteUInt32(res, bdInnerOffset, checked((uint)((long)oldBdInner + delta)));
+                WriteUInt64(res, mimSizeOff, checked((ulong)((long)BitConverter.ToUInt64(orig, mimSizeOff) + delta)));
+                WriteUInt64(res, itemSizeOff, checked((ulong)((long)BitConverter.ToUInt64(orig, itemSizeOff) + delta)));
+                WriteUInt64(res, dataSizeOff, checked((ulong)((long)BitConverter.ToUInt64(orig, dataSizeOff) + delta)));
+                WriteUInt64(res, eqSizeOff, checked((ulong)((long)BitConverter.ToUInt64(orig, eqSizeOff) + delta)));
+                WriteUInt64(res, mpeOuterOff, checked((ulong)((long)oldMpeOuter + delta)));
+                WriteUInt64(res, mpeInnerOff, checked((ulong)((long)oldMpeInner + delta)));
+                WriteUInt64(res, seOuterOff, checked((ulong)((long)oldSeOuter + delta)));
+                WriteUInt32(res, seCountOff, checked((uint)(seCount + 1)));
+                WriteUInt64(res, seInnerOff, checked((ulong)((long)oldSeInner + delta)));
+                return res;
+            }
+            else
+            {
+                // Outfitted mech has Equipment on other parts but no CenterTorso part entry yet -> append a CenterTorso MechPartEquipment element
+                byte[] slotElem = BuildYamlCounterweightSlotElement(0);
+                byte[] slottedArr = BuildStructArrayProperty("SlottedEquipment", "MechLoadoutSlottedEquipment", 1, slotElem);
+                byte[] partElem = Concat(PropEnum("MechPart", "EMechParts", "EMechParts::CenterTorso"), slottedArr, FStr("None"));
+                long delta = partElem.LongLength;
+                int insertAt = mpeEnd;
+                byte[] res = new byte[orig.LongLength + delta];
+                Buffer.BlockCopy(orig, 0, res, 0, insertAt);
+                Buffer.BlockCopy(partElem, 0, res, insertAt, partElem.Length);
+                Buffer.BlockCopy(orig, insertAt, res, insertAt + partElem.Length, orig.Length - insertAt);
+
+                WriteUInt64(res, pmdOuterSizeOffset, checked((ulong)((long)oldPmdOuter + delta)));
+                WriteUInt32(res, pmdInnerCountOffset, checked((uint)((long)oldPmdInner + delta)));
+                WriteUInt64(res, ssSizeOffset, checked((ulong)((long)oldSsSize + delta)));
+                WriteUInt64(res, arrSizeOffset, checked((ulong)((long)oldArrSize + delta)));
+                WriteUInt64(res, innerSizeOffset, checked((ulong)((long)oldInnerSize + delta)));
+                WriteUInt64(res, bdOuterOffset, checked((ulong)((long)oldBdOuter + delta)));
+                WriteUInt32(res, bdInnerOffset, checked((uint)((long)oldBdInner + delta)));
+                WriteUInt64(res, mimSizeOff, checked((ulong)((long)BitConverter.ToUInt64(orig, mimSizeOff) + delta)));
+                WriteUInt64(res, itemSizeOff, checked((ulong)((long)BitConverter.ToUInt64(orig, itemSizeOff) + delta)));
+                WriteUInt64(res, dataSizeOff, checked((ulong)((long)BitConverter.ToUInt64(orig, dataSizeOff) + delta)));
+                WriteUInt64(res, eqSizeOff, checked((ulong)((long)BitConverter.ToUInt64(orig, eqSizeOff) + delta)));
+                WriteUInt64(res, mpeOuterOff, checked((ulong)((long)oldMpeOuter + delta)));
+                WriteUInt32(res, mpeCountOff, checked((uint)(mpeCount + 1)));
+                WriteUInt64(res, mpeInnerOff, checked((ulong)((long)oldMpeInner + delta)));
+                return res;
+            }
+        }
+        return null;
     }
 
     private static byte[] ToggleMechColdStorageTag(byte[] orig, byte[] targetGuid, bool setColdStorage)
