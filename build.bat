@@ -1,5 +1,6 @@
 @echo off
 setlocal
+set DOTNET_CLI_TELEMETRY_OPTOUT=1
 cd /d "%~dp0"
 echo ============================================================
 echo   Bay9 - MW5 Mod Scanner and Native Save Editor Builder
