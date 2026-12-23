@@ -14,7 +14,7 @@
     --tooltip-bg: #0d1116; --btn-bg: #1e2630; --btn-hover: #283340;
     --ok: #34d399; --warn: #fbbf24; --danger: #f87171; --cyan: #38bdf8;
     --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-    --sans: "Segoe UI", system-ui, -apple-system, Roboto, sans-serif;
+    --sans: "Bahnschrift", "Rajdhani", "DIN Alternate", "Segoe UI", system-ui, sans-serif;
     --row-pad: 7px; --font-base: 10pt;
   }
   [data-theme="hud-green"] {
@@ -334,16 +334,16 @@
   .drawer textarea { width: 100%; min-height: 80px; background: var(--bg); border: 1px solid var(--border-hi); color: var(--text); padding: 8px 10px; font-family: var(--sans); font-size: 0.96rem; resize: vertical; }
 
   .rep-panel { padding: 12px 14px; overflow: auto; flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 12px; }
-  .rep-hero-bar { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; background: var(--surface-2); border: 1px solid var(--border); padding: 10px 12px; }
+  .rep-hero-bar { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; background: var(--panel); border: 1px solid var(--border); padding: 10px 12px; }
   .rep-input { width: 110px; background: var(--bg); color: var(--accent); border: 1px solid var(--border-strong); padding: 5px 8px; font-family: var(--mono); font-size: calc(var(--base-fs) + 1pt); font-weight: 700; }
   .standing-badge { display: inline-block; padding: 2px 7px; font-size: calc(var(--base-fs) - 1.5pt); font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em; border: 1px solid var(--border); }
   .standing-pos { color: #22c55e; border-color: rgba(34,197,94,0.45); background: rgba(34,197,94,0.12); }
-  .standing-neu { color: var(--muted); border-color: var(--border); background: var(--surface-2); }
+  .standing-neu { color: var(--muted); border-color: var(--border); background: var(--panel); }
   .standing-neg { color: #ef4444; border-color: rgba(239,68,68,0.45); background: rgba(239,68,68,0.12); }
   .mech-bay-badge { color: var(--accent); border-color: var(--accent); background: rgba(245,158,11,0.12); }
   .mech-cold-badge { color: #38bdf8; border-color: rgba(56,189,248,0.45); background: rgba(56,189,248,0.12); }
   .pilot-grid { display: flex; flex-direction: column; gap: 10px; }
-  .pilot-card { background: var(--surface-2); border: 1px solid var(--border); padding: 10px 12px; }
+  .pilot-card { background: var(--panel); border: 1px solid var(--border); padding: 10px 12px; }
   .pilot-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; margin-bottom: 8px; }
   .pilot-skills { display: grid; grid-template-columns: repeat(auto-fill, minmax(175px, 1fr)); gap: 8px; }
   .skill-cell { background: var(--bg); border: 1px solid var(--border); padding: 6px 8px; display: flex; flex-direction: column; gap: 4px; }
@@ -351,10 +351,13 @@
   .skill-row { display: flex; align-items: center; gap: 6px; font-size: 0.85rem; color: var(--muted); }
   .skill-num { width: 52px; background: var(--surface); color: var(--text); border: 1px solid var(--border-strong); padding: 2px 5px; font-family: var(--mono); font-size: 0.85rem; }
   .cantina-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 8px; }
-  .cantina-card { display: flex; align-items: flex-start; gap: 8px; background: var(--surface-2); border: 1px solid var(--border); padding: 8px 10px; cursor: pointer; }
+  /* Issue/bug is: .cantina-card and related cards referenced undefined CSS variable var(--panel), falling back to transparent background.
+   * Solution is: replace undefined var(--panel) references with the defined var(--panel) surface token.
+   */
+  .cantina-card { display: flex; align-items: flex-start; gap: 8px; background: var(--panel); border: 1px solid var(--border); padding: 8px 10px; cursor: pointer; }
   .cantina-card.locked { opacity: 0.55; cursor: not-allowed; }
   .cantina-card input[type="checkbox"] { margin-top: 2px; accent-color: var(--accent); transform: scale(1.15); }
-  .dlc-flowchart { background: var(--surface-2); border: 1px solid var(--border); padding: 12px 14px; overflow-x: auto; }
+  .dlc-flowchart { position: relative; background: var(--panel); border: 1px solid var(--border); border-radius: 6px; padding: 12px 14px; overflow-x: auto; }
   .flow-title { font-size: 0.82rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.08em; color: var(--accent); margin-bottom: 10px; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 6px; }
   .flow-track { display: flex; align-items: stretch; gap: 0; min-width: 720px; }
   .flow-step { flex: 1; display: flex; align-items: center; min-width: 115px; }
@@ -378,9 +381,9 @@
   .dlc-card:hover { border-color: var(--accent); }
   .dlc-detail-view { display: flex; flex-direction: column; gap: 10px; }
   .quest-section-title { font-size: 0.85rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.06em; color: var(--accent); margin: 4px 0; }
-  .missing-box { background: var(--surface-2); border: 1px solid var(--border); border-left: 3px solid #38bdf8; padding: 8px 12px; font-size: 0.86rem; color: var(--text-soft); line-height: 1.45; }
+  .missing-box { background: var(--panel); border: 1px solid var(--border); border-left: 3px solid #38bdf8; padding: 8px 12px; font-size: 0.86rem; color: var(--text-soft); line-height: 1.45; }
   .dlc-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(290px, 1fr)); gap: 10px; }
-  .dlc-card { background: var(--surface-2); border: 1px solid var(--border); padding: 10px 12px; display: flex; flex-direction: column; gap: 6px; }
+  .dlc-card { background: var(--panel); border: 1px solid var(--border); padding: 10px 12px; display: flex; flex-direction: column; gap: 6px; }
   .dlc-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
   .dlc-status-Completed { color: #22c55e; border-color: rgba(34,197,94,0.5); background: rgba(34,197,94,0.12); }
   .dlc-status-Active { color: var(--accent); border-color: var(--accent); background: rgba(245,158,11,0.14); }
@@ -393,7 +396,7 @@
   .dlc-countdown.urg-Urgent { color: #ef4444; }
   .dlc-status-Missed { color: #ef4444; border-color: rgba(239,68,68,0.5); background: rgba(239,68,68,0.12); }
   .mechbay-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(225px, 1fr)); gap: 10px; padding: 6px 10px 10px 10px; }
-  .bay-card { background: var(--surface-2); border: 1px solid var(--border-strong); padding: 10px 12px; display: flex; flex-direction: column; gap: 6px; position: relative; transition: border-color 0.15s; }
+  .bay-card { background: var(--panel); border: 1px solid var(--border-strong); padding: 10px 12px; display: flex; flex-direction: column; gap: 6px; position: relative; transition: border-color 0.15s; }
   .bay-card:hover { border-color: var(--accent); }
   .bay-card.occupied { border-top: 2px solid var(--accent); }
   .bay-card.empty { border-style: dashed; border-color: var(--border); background: rgba(15,23,42,0.28); opacity: 0.72; justify-content: center; align-items: center; min-height: 118px; text-align: center; }
@@ -410,12 +413,421 @@
   .mech-w-assault { color: #ef4444; }
   .mech-w-unknown { color: var(--accent); }
   .lock-banner { background: rgba(245,158,11,0.12); border: 1px solid var(--accent); color: var(--text); padding: 10px 12px; font-size: var(--base-fs); }
-  .phase-note { font-size: calc(var(--base-fs) - 1pt); color: var(--muted); background: var(--surface-2); border-left: 3px solid var(--accent); padding: 8px 10px; }
+  .phase-note { font-size: calc(var(--base-fs) - 1pt); color: var(--muted); background: var(--panel); border-left: 3px solid var(--accent); padding: 8px 10px; }
   .toast { position: fixed; bottom: 18px; right: 18px; background: var(--panel); border: 1px solid var(--accent); border-left: 4px solid var(--accent); color: var(--text); padding: 9px 14px; font-size: 0.96rem; z-index: 10000; display: none; box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5); }
 
   @media (max-width: 1100px) {
     .split-body.catalog-open { grid-template-columns: 1fr; grid-template-rows: 1fr 1fr; }
     .pane-catalog { border-left: none; border-top: 2px solid var(--accent); }
+  }
+
+  .tactical-sec-head {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin: 10px 0 6px 0;
+    color: var(--accent);
+    font-size: 0.84rem;
+    font-weight: 700;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+  }
+  .tactical-sec-head::after {
+    content: "";
+    flex: 1;
+    height: 7px;
+    background: repeating-linear-gradient(-55deg, rgba(245, 158, 11, 0.24) 0 4px, transparent 4px 10px);
+    border-radius: 2px;
+  }
+  .mp-summary-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+    font-size: 0.8rem;
+    font-weight: 700;
+    letter-spacing: 0.05em;
+    margin-bottom: 6px;
+  }
+  .mp-progress-bar {
+    height: 8px;
+    background: var(--panel-2);
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    overflow: hidden;
+    display: flex;
+    margin-bottom: 12px;
+  }
+  .mp-seg-done { background: var(--ok); height: 100%; transition: width 0.25s ease; }
+  .mp-seg-next { background: var(--accent); height: 100%; transition: width 0.25s ease; }
+  .mp-track {
+    display: flex;
+    align-items: stretch;
+    gap: 6px;
+    overflow-x: auto;
+    padding: 6px 4px 10px 4px;
+  }
+  .mp-step {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex: 0 0 auto;
+  }
+  .mp-node {
+    position: relative;
+    width: 174px;
+    min-height: 92px;
+    background: var(--panel-2);
+    border: 1px solid var(--border-hi);
+    border-radius: 6px;
+    padding: 8px 10px;
+    cursor: pointer;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    gap: 4px;
+    transition: transform 0.14s ease, border-color 0.14s ease, box-shadow 0.14s ease;
+  }
+  .mp-node:hover { transform: translateY(-2px); border-color: var(--accent); }
+  .mp-node.st-done {
+    border-color: rgba(52, 211, 153, 0.65);
+    background: linear-gradient(180deg, rgba(52, 211, 153, 0.10), rgba(20, 24, 30, 0.96));
+  }
+  .mp-node.st-upnext {
+    border: 1.5px solid var(--accent);
+    background: linear-gradient(180deg, rgba(245, 158, 11, 0.16), rgba(20, 24, 30, 0.98));
+    box-shadow: 0 0 0 1px rgba(245, 158, 11, 0.35), 0 0 18px rgba(245, 158, 11, 0.18);
+  }
+  .mp-node.st-locked {
+    opacity: 0.72;
+    border-color: var(--border);
+  }
+  .mp-node.selected-stage {
+    outline: 2px solid var(--cyan);
+    outline-offset: 2px;
+  }
+  .mp-badge {
+    display: inline-block;
+    font-size: 0.68rem;
+    font-weight: 700;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    padding: 2px 6px;
+    border-radius: 3px;
+    align-self: flex-start;
+  }
+  .mp-badge.b-done { background: var(--ok); color: #05160e; }
+  .mp-badge.b-upnext { background: var(--accent); color: var(--accent-fg); }
+  .mp-badge.b-remaining { background: rgba(251, 191, 36, 0.18); color: var(--warn); border: 1px solid rgba(251, 191, 36, 0.4); }
+  .mp-badge.b-locked { background: var(--panel); color: var(--muted); border: 1px solid var(--border); }
+  .mp-name { font-size: 0.84rem; font-weight: 700; color: var(--text); line-height: 1.25; }
+  .mp-meta { font-size: 0.73rem; color: var(--muted); line-height: 1.25; }
+  .mp-arrow { color: var(--border-hi); font-size: 1rem; font-weight: 700; user-select: none; }
+  .mp-arrow.done { color: var(--ok); }
+  .side-track {
+    display: flex;
+    gap: 10px;
+    flex-wrap: wrap;
+    margin-bottom: 10px;
+  }
+  .side-card {
+    flex: 1 1 220px;
+    max-width: 310px;
+    background: var(--panel-2);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 9px 11px;
+    cursor: pointer;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    transition: border-color 0.14s ease, transform 0.14s ease;
+  }
+  .side-card:hover { border-color: var(--accent); transform: translateY(-1px); }
+  .side-card.selected-stage { border-color: var(--cyan); box-shadow: 0 0 0 1px rgba(56, 189, 248, 0.35); }
+  .side-card-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .qb-checklist { list-style: none; padding: 0; margin: 4px 0 0 0; display: flex; flex-direction: column; gap: 4px; }
+  .qb-checklist li { font-size: 0.82rem; color: var(--text-soft); display: flex; align-items: flex-start; gap: 6px; }
+  .qb-check-box { color: var(--accent); font-weight: 700; }
+  .flow-progress-mini { font-size: 0.68rem; color: var(--ok); font-weight: 700; letter-spacing: 0.04em; margin-top: 1px; }
+  .raw-telemetry-box {
+    margin-top: 8px;
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+  }
+  .raw-telemetry-box summary {
+    padding: 8px 12px;
+    cursor: pointer;
+    font-size: 0.8rem;
+    font-weight: 700;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--accent);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+  /* v1.2.0 Fork: Live In-Game DLC Overlay Card */
+  .overlay-card {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-left: 3px solid var(--accent);
+    padding: 10px 12px;
+    margin-bottom: 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .overlay-card-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+  }
+  .overlay-controls-grid {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+    font-size: 0.82rem;
+    color: var(--text-soft);
+  }
+  .overlay-controls-grid label {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .overlay-controls-grid select,
+  .overlay-controls-grid input[type="range"] {
+    background: var(--panel-2);
+    color: var(--text);
+    border: 1px solid var(--border-hi);
+    padding: 3px 6px;
+    font-size: 0.8rem;
+  }
+  .overlay-status-strip {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+    background: var(--panel-2);
+    border: 1px solid var(--border);
+    padding: 6px 10px;
+    font-size: 0.8rem;
+    color: var(--muted);
+  }
+  /* Phase 1 v1.1.0: DLC Early Warning Banner & Engine.ini Tuner */
+  .dlc-early-banner {
+    display: none; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+    margin: 0; padding: 8px 14px; font-size: 0.88rem; line-height: 1.45;
+    border-bottom: 1px solid var(--border-hi); border-left: 3px solid var(--warn);
+    background: var(--accent-soft); color: var(--text);
+  }
+  .dlc-early-banner.urgent {
+    border-left-color: var(--danger);
+    border-bottom-color: var(--danger);
+  }
+  .dlc-early-banner .dlc-early-text { flex: 1; min-width: 240px; }
+  .pane-header-right { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .engine-view { flex: 1; min-height: 0; overflow: auto; padding: 16px 18px; }
+  .engine-shell { max-width: 1440px; margin: 0 auto; display: flex; flex-direction: column; gap: 12px; }
+  .engine-grid { display: grid; grid-template-columns: minmax(340px, 1fr) minmax(380px, 1.15fr); gap: 14px; }
+  @media (max-width: 980px) { .engine-grid { grid-template-columns: 1fr; } }
+  .engine-col { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+  .hw-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+  .hw-tile {
+    background: var(--panel-2); border: 1px solid var(--border); border-left: 2px solid var(--border-hi);
+    padding: 8px 10px; min-width: 0;
+    clip-path: polygon(0 0, calc(100% - 7px) 0, 100% 7px, 100% 100%, 0 100%);
+  }
+  .hw-tile.primary-tile { border-left-color: var(--accent); }
+  .hw-lbl { font-size: 0.74rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); }
+  .hw-val { font-family: var(--mono); font-size: 0.88rem; color: var(--text); margin-top: 3px; word-break: break-word; }
+  .audit-pills { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
+  .audit-pill { font-family: var(--mono); font-size: 0.78rem; font-weight: 700; padding: 3px 8px; border: 1px solid var(--border-hi); background: var(--panel-2); color: var(--text); }
+  .audit-pill.warn { border-color: var(--warn); color: var(--warn); }
+  .audit-pill.bad { border-color: var(--danger); color: var(--danger); }
+  .audit-pill.ok { border-color: var(--ok); color: var(--ok); }
+  .audit-list { display: flex; flex-direction: column; gap: 6px; max-height: 320px; overflow: auto; }
+  .audit-item { background: var(--panel-2); border: 1px solid var(--border); border-left: 3px solid var(--accent); padding: 8px 10px; font-size: 0.84rem; line-height: 1.4; }
+  .audit-item.sev-high { border-left-color: var(--danger); }
+  .audit-item.sev-warn { border-left-color: var(--warn); }
+  .audit-item.sev-info { border-left-color: var(--cyan); }
+  .audit-item-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-weight: 700; text-transform: uppercase; font-size: 0.78rem; letter-spacing: 0.04em; margin-bottom: 3px; }
+  .audit-item.sev-high .audit-item-head { color: var(--danger); }
+  .audit-item.sev-warn .audit-item-head { color: var(--warn); }
+  .audit-item.sev-info .audit-item-head { color: var(--cyan); }
+  .audit-line { font-family: var(--mono); font-size: 0.78rem; color: var(--muted); word-break: break-all; margin-top: 4px; }
+  .engine-opts-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 14px; }
+  @media (max-width: 640px) { .engine-opts-grid { grid-template-columns: 1fr; } }
+  .engine-num-row { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin-top: 8px; }
+  .engine-num-field { display: flex; flex-direction: column; gap: 4px; }
+  .engine-num-field label { font-size: 0.76rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); }
+  .engine-num-field input { width: 100%; background: var(--bg); color: var(--text); border: 1px solid var(--border-hi); padding: 6px 8px; font-family: var(--mono); font-size: 0.88rem; }
+  .engine-num-field input:focus { outline: none; border-color: var(--accent); }
+  .engine-preview-tabs { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+  .engine-preview-box {
+    width: 100%; min-height: 330px; resize: vertical;
+    background: var(--bg); color: var(--text); border: 1px solid var(--border-hi);
+    padding: 10px; font-family: var(--mono); font-size: 0.82rem; line-height: 1.45; white-space: pre;
+  }
+  .engine-preview-box:focus { outline: none; border-color: var(--accent); }
+  tr.quest-row-click { cursor: pointer; transition: background 0.12s; }
+  tr.quest-row-click:hover { background: var(--hover-row); }
+  tr.quest-row-click.selected { background: var(--sel-row); box-shadow: inset 3px 0 0 var(--accent); }
+  .quest-briefing-panel {
+    background: var(--panel); border: 1px solid var(--accent); border-left: 4px solid var(--accent);
+    padding: 14px 16px; display: flex; flex-direction: column; gap: 10px;
+    clip-path: polygon(0 0, calc(100% - 10px) 0, 100% 10px, 100% 100%, 0 100%);
+  }
+  .qb-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; border-bottom: 1px solid var(--border); padding-bottom: 8px; }
+  .qb-title { font-size: 0.98rem; font-weight: 800; text-transform: uppercase; letter-spacing: 0.06em; color: var(--accent); }
+  .qb-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+  @media (max-width: 760px) { .qb-grid { grid-template-columns: 1fr; } }
+  .qb-cell { background: var(--panel-2); border: 1px solid var(--border); padding: 8px 10px; display: flex; flex-direction: column; gap: 3px; }
+  .qb-lbl { font-size: 0.72rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); }
+  .qb-val { font-size: 0.88rem; color: var(--text); line-height: 1.45; }
+  .qb-badge-ok { color: var(--ok); font-weight: 700; }
+  .qb-badge-warn { color: var(--warn); font-weight: 700; }
+  .qb-footer { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; border-top: 1px solid var(--border); padding-top: 8px; }
+  .drawer-head {
+    display: flex; align-items: flex-start; justify-content: space-between; gap: 12px;
+    border-bottom: 1px solid var(--border-hi); padding-bottom: 10px; margin-bottom: 12px;
+  }
+  .drawer-title { margin: 0; font-size: 1.05rem; font-weight: 800; text-transform: uppercase; letter-spacing: 0.08em; color: var(--accent); }
+  .drawer-sub { font-size: 0.84rem; color: var(--muted); margin-top: 3px; }
+  .backup-toolbar {
+    display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+    background: var(--panel-2); border: 1px solid var(--border); border-left: 3px solid var(--accent);
+    padding: 9px 12px; margin-bottom: 12px;
+  }
+  .backup-row {
+    display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+    background: var(--panel-2); border: 1px solid var(--border-hi); border-left: 3px solid var(--border-hi);
+    padding: 10px 12px;
+    clip-path: polygon(0 0, calc(100% - 8px) 0, 100% 8px, 100% 100%, 0 100%);
+  }
+  .backup-row:hover { border-left-color: var(--accent); }
+  .backup-row-actions { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
+  .dlc-card { background: var(--panel-2) !important; border: 1px solid var(--border-hi) !important; }
+  .flow-timer {
+    margin-top: 4px; padding: 2px 5px; font-family: var(--mono); font-size: 0.72rem; font-weight: 700;
+    border: 1px solid var(--border-hi); background: var(--panel-2); color: var(--text-soft);
+  }
+  .flow-timer.t-urgent { border-color: var(--danger); color: var(--danger); }
+  .flow-timer.t-warn { border-color: var(--warn); color: var(--warn); }
+  .flow-timer.t-ok { border-color: var(--ok); color: var(--ok); }
+  .flow-timer.t-missed { border-color: var(--danger); color: var(--danger); opacity: 0.8; }
+  .dlc-timer-bar {
+    display: flex; flex-direction: column; gap: 3px;
+    padding: 7px 9px; margin: 2px 0;
+    background: var(--bg); border: 1px solid var(--border-hi); border-left: 3px solid var(--border-hi);
+    font-family: var(--mono); font-size: 0.82rem; font-weight: 700; color: var(--text);
+  }
+  .dlc-timer-bar.t-urgent { border-color: var(--danger); border-left-color: var(--danger); color: var(--danger); }
+  .dlc-timer-bar.t-warn { border-color: var(--warn); border-left-color: var(--warn); color: var(--warn); }
+  .dlc-timer-bar.t-ok { border-left-color: var(--ok); color: var(--ok); }
+  .dlc-timer-bar.t-missed { border-left-color: var(--danger); color: var(--danger); opacity: 0.85; }
+  .dlc-travel-hint { font-family: var(--sans); font-size: 0.78rem; font-weight: 600; color: var(--text-soft); }
+  .quest-time-pill {
+    display: inline-block; padding: 3px 7px; font-family: var(--mono); font-size: 0.76rem; font-weight: 700;
+    border: 1px solid var(--border-hi); background: var(--panel-2); color: var(--text-soft); white-space: nowrap;
+  }
+  .quest-time-pill.t-urgent { border-color: var(--danger); color: var(--danger); }
+  .quest-time-pill.t-warn { border-color: var(--warn); color: var(--warn); }
+  .quest-time-pill.t-ok { border-color: var(--ok); color: var(--ok); }
+  .quest-time-pill.t-missed { border-color: var(--danger); color: var(--danger); opacity: 0.8; }
+
+  /* v1.2.0 Master Storyboard Tactical Bordering System (Native DOM SVG 45-Degree Chamfered Frames)
+   * Issue/bug is: CSS border-image with data:image/svg+xml and clip-path failed to render visibly in Edge/WebView2 on Windows, leaving panels unchanged.
+   * Solution is: render native inline DOM <svg class="bay9-tac-svg"> overlays sized to each element's exact live pixel dimensions via ResizeObserver and MutationObserver, drawing the exact 45-degree chamfered outer octagon, recessed inner chamfered hairline, angled bevel notches, and glowing var(--accent) corner caps.
+   */
+  /* Issue/bug is: forcing position: relative !important on .bay9-tac-host overrode position: absolute on .settings-popover, pushing the entire page down when Settings opened, and the 310px popover width clipped the long UI Font dropdown.
+   * Solution is: scope position: relative away from .settings-popover so it stays position: absolute floating over the page, widen .settings-popover to 350px, and constrain select.ctrl width cleanly inside it.
+   */
+  .bay9-tac-host:not(.settings-popover) {
+    position: relative !important;
+  }
+  .bay9-tac-host {
+    border-radius: 0 !important;
+    border: 1px solid transparent !important;
+    clip-path: none !important;
+  }
+  .settings-popover {
+    position: absolute !important;
+    width: 350px !important;
+  }
+  .settings-popover select.ctrl {
+    max-width: 225px;
+    min-width: 0;
+  }
+  .bay9-tac-major {
+    background: linear-gradient(180deg, rgba(22, 29, 38, 0.98), rgba(14, 19, 25, 0.99)) !important;
+    padding: 16px 18px;
+  }
+  /* Issue/bug is: compact bar text and C-Bills label collided with left/right chamfered C-caps and .flow-here-tag overlapped the Base Campaign top chamfer.
+   * Solution is: enforce generous horizontal padding on all .bay9-tac-bar containers and add top clearance on .flow-track with elevated z-index on .flow-here-tag.
+   */
+  .bay9-tac-bar {
+    background: linear-gradient(180deg, rgba(21, 28, 36, 0.98), rgba(14, 19, 25, 0.99)) !important;
+    padding-left: 22px !important;
+    padding-right: 22px !important;
+  }
+  .flow-track {
+    padding-top: 14px;
+  }
+  .flow-here-tag {
+    top: -12px !important;
+    z-index: 6 !important;
+  }
+  .bay9-tac-sub {
+    background: linear-gradient(180deg, rgba(20, 27, 36, 0.96), rgba(14, 19, 26, 0.98));
+  }
+  .rep-hero-bar {
+    padding: 10px 16px;
+  }
+  .hud-card-title {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+  .bay9-tac-svg {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    pointer-events: none;
+    z-index: 4;
+    overflow: visible;
+  }
+  .bay9-tac-major > :not(.bay9-tac-svg),
+  .bay9-tac-bar > :not(.bay9-tac-svg),
+  .bay9-tac-sub > :not(.bay9-tac-svg) {
+    position: relative;
+    z-index: 1;
+  }
+  .mp-node.st-done {
+    background: linear-gradient(180deg, rgba(52, 211, 153, 0.14), rgba(15, 22, 28, 0.97)) !important;
+  }
+  .mp-node.st-upnext,
+  .flow-node.active {
+    background: linear-gradient(180deg, rgba(245, 158, 11, 0.20), rgba(16, 20, 26, 0.98)) !important;
+  }
+  .qb-cell {
+    background: linear-gradient(180deg, rgba(22, 30, 40, 0.92), rgba(16, 22, 30, 0.96)) !important;
+    border: 1px solid #304154 !important;
+    border-radius: 6px !important;
+    padding: 12px 14px;
+  }
+  .qb-head {
+    border-bottom: 1px solid rgba(245, 158, 11, 0.32) !important;
+  }
+  @media (min-width: 1120px) {
+    .qb-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
   }
 </style>
 </head>
@@ -437,6 +849,7 @@
       <div class="nav-tabs">
         <button type="button" class="nav-tab active" data-view="setup" data-tip="Select Steam, Epic, GOG, Xbox, or Custom folders and scan your MW5 .pak files">1. Platform &amp; Scan</button>
         <button type="button" class="nav-tab" data-view="save" data-tip="Load an MW5 .sav file, edit C-Bills and inventory, and open the side-by-side mod catalog">2. Save Editor <span id="navSaveDirty" class="dirty-dot" style="display:none;"></span></button>
+        <button type="button" class="nav-tab" data-view="engine" data-tip="Scan CPU, GPU VRAM, RAM, and mod count, audit your existing Engine.ini, and generate a clean UE4.26 Engine.ini with auto-backup">3. Engine.ini Tuner</button>
       </div>
     </div>
 
@@ -474,7 +887,8 @@
         <div class="set-row">
           <span class="set-lbl">UI Font</span>
           <select id="fontSelect" class="ctrl">
-            <option value="segoe">Segoe UI (Default)</option>
+            <option value="bay9tactical">Bay9 Tactical HUD (Bahnschrift - Default)</option>
+            <option value="segoe">Segoe UI (Windows Classic)</option>
             <option value="bahnschrift">Bahnschrift (Industrial DIN)</option>
             <option value="franklin">Franklin Gothic (Military)</option>
             <option value="calibri">Calibri (Modern)</option>
@@ -526,7 +940,7 @@
           <span class="set-lbl">Personal Notes</span>
           <button type="button" id="exportNotesBtn" class="mw-btn small">Export JSON</button>
         </div>
-        <div style="border-top:1px solid var(--border); padding-top:8px; font-size: 0.81rem; color:var(--muted); font-family:var(--mono); line-height:1.45;">v1.0.2 &copy; 2026 Batboy Supreme<br/>CUE4Parse (Apache 2.0) | Newtonsoft.Json (MIT)</div>
+        <div style="border-top:1px solid var(--border); padding-top:8px; font-size: 0.81rem; color:var(--muted); font-family:var(--mono); line-height:1.45;">v1.2.0 &copy; 2026 Batboy Supreme<br/>CUE4Parse (Apache 2.0) | Newtonsoft.Json (MIT)</div>
       </div>
     </div>
   </header>
@@ -597,7 +1011,8 @@
         <button type="button" id="loadSavBtn" class="mw-btn small primary" data-tip="Load the selected .sav file into the Save Editor (read-only until you click Save Changes)">Load Save</button>
         <button type="button" id="refreshSavesBtn" class="mw-btn small ghost" data-tip="Refresh the list of recent .sav files">Refresh</button>
         <button type="button" id="toggleCatalogBtn" class="mw-btn small" data-tip="Open or close the scanned mod catalog right beside your loaded save inventory">Show Scanned Items</button>
-        <button type="button" id="writeSavBtn" class="mw-btn small primary" disabled data-tip="Creates a timestamped .bak backup first, then surgically updates C-Bills, inventory, and reputation in your .sav file">Save Changes (Auto-Backup)</button>
+        <button type="button" id="writeSavBtn" class="mw-btn small primary" disabled data-tip="Creates a timestamped .bak backup first, then surgically updates C-Bills, inventory, and reputation in your .sav file">Save (With Backup)</button>
+        <button type="button" id="writeSavNoBakBtn" class="mw-btn small ghost" disabled data-tip="Writes your changes directly to the .sav file atomically without creating a new .bak backup file">Save (No Backup)</button>
         <button type="button" id="backupsBtn" class="mw-btn small ghost" disabled data-tip="View, restore, or prune automatic .bak backups for the currently loaded save">Backups</button>
       </div>
     </div>
@@ -612,6 +1027,7 @@
       </div>
       <div id="saveFileMeta" style="flex:1; text-align:center; font-family:var(--mono); font-size: 0.85rem; color:var(--muted); padding:0 14px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;" data-tip="Full path to the currently loaded MW5 .sav file"></div>
     </div>
+    <div id="dlcEarlyWarningBanner" class="dlc-early-banner" style="display:none;"></div>
     <div id="mw5RunningBanner" class="lock-banner" style="display:none; margin:0; border-left:none; border-right:none; padding:6px 14px; font-size:0.88rem;"><strong>MechWarrior 5 Is Currently Running:</strong> Close MW5 (or return to the Main Menu) before editing saves so Windows does not lock your <code>.sav</code> file and so the game reloads your changes cleanly.</div>
     <div class="phase-note" style="margin:0; border-left:none; border-right:none; padding:5px 14px; font-size:0.82rem;"><strong>Steam Cloud Tip:</strong> If Steam shows a Cloud Conflict when launching MW5 after editing a save, choose <strong>Local Files</strong> so your Bay9 changes are kept and synced.</div>
 
@@ -621,7 +1037,12 @@
       <div class="pane-save">
         <div class="pane-header">
           <span class="pane-title">Loaded Save Inventory</span>
-          <span id="saveCountsLabel" style="font-family:var(--mono); font-size: 0.85rem; color:var(--muted);">No save loaded</span>
+          <div class="pane-header-right">
+            <span id="saveCountsLabel" style="font-family:var(--mono); font-size: 0.83rem; color:var(--muted);">No save loaded</span>
+            <button type="button" id="exportKitBtn" class="mw-btn small ghost" disabled data-tip="Export your current save Weapons and Equipment inventory as a shareable bay9_kit_v1 JSON file">Export Kit</button>
+            <button type="button" id="importKitBtn" class="mw-btn small ghost" disabled data-tip="Import a bay9_kit_v1 JSON kit or a Bay9 MechLabs shopping list JSON into your loaded save inventory">Import Kit / List</button>
+            <input id="importKitInput" type="file" accept=".json" hidden />
+          </div>
         </div>
 
         <div id="saveEditorEmpty" style="padding:44px 24px; text-align:center; color:var(--muted);">
@@ -812,18 +1233,86 @@
             <div class="phase-note">
               <strong>Campaign &amp; DLC Pathway Tracker (Read-Only):</strong> Tracks your exact in-game year against every time-gated MW5 DLC window (Kestrel Lancers 3026-3028, Rise of Rasalhague 3031-3034, Dragon's Gambit 3038-3039, Solaris 3040+, Clan Invasion 3049+). Editing quest flags directly is intentionally disabled to prevent soft-locking story missions.
             </div>
+            <div id="liveOverlayCard" class="overlay-card">
+              <div class="overlay-card-head">
+                <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+                  <strong style="color:var(--accent); text-transform:uppercase; font-size:0.84rem; letter-spacing:0.08em;">Live In-Game DLC Overlay</strong>
+                  <span id="ovStatusBadge" class="standing-badge standing-neu">OFF</span>
+                  <span id="ovMw5Badge" class="standing-badge standing-neu">MW5: Waiting</span>
+                </div>
+                <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
+                  <button type="button" id="ovToggleBtn" class="mw-btn small primary" data-tip="Enable or disable the click-through MechLab HUD overlay when MW5 is running">Enable Overlay</button>
+                  <button type="button" id="ovPreviewBtn" class="mw-btn small ghost" data-tip="Preview the HUD overlay on your desktop right now even while MW5 is closed">Test Overlay Now</button>
+                  <button type="button" id="ovCycleBtn" class="mw-btn small ghost" data-tip="Switch between Compact Strip, Expanded Tactical Briefing, and Hidden">Cycle View</button>
+                </div>
+              </div>
+              <div class="overlay-controls-grid">
+                <label>Corner
+                  <select id="ovCornerSel">
+                    <option value="TopRight">Top Right</option>
+                    <option value="TopLeft">Top Left</option>
+                    <option value="BottomRight">Bottom Right</option>
+                    <option value="BottomLeft">Bottom Left</option>
+                  </select>
+                </label>
+                <label>Opacity <span id="ovOpacityVal">90%</span>
+                  <input type="range" id="ovOpacityRange" min="55" max="100" step="5" value="90" style="width:78px;" />
+                </label>
+                <label>Mode Key
+                  <select id="ovCycleKeySel">
+                    <option value="F9">F9</option>
+                    <option value="F8">F8</option>
+                    <option value="F7">F7</option>
+                    <option value="F6">F6</option>
+                    <option value="F11">F11</option>
+                  </select>
+                </label>
+                <label>Copy Target Key
+                  <select id="ovCopyKeySel">
+                    <option value="F8">F8</option>
+                    <option value="F7">F7</option>
+                    <option value="F6">F6</option>
+                    <option value="F9">F9</option>
+                    <option value="F11">F11</option>
+                  </select>
+                </label>
+                <label>Travel Buffer
+                  <select id="ovBufferSel">
+                    <option value="30">30 days</option>
+                    <option value="45">45 days</option>
+                    <option value="60">60 days</option>
+                    <option value="90">90 days</option>
+                  </select>
+                </label>
+              </div>
+              <div class="overlay-status-strip">
+                <span id="ovSyncInfo">Sync: Waiting for campaign save...</span>
+                <span>Requires MW5 in Borderless Windowed mode (or 2nd monitor). F10 is kept free for YAML.</span>
+              </div>
+            </div>
             <div id="dlcAlertBanner" class="lock-banner" style="display:none;"></div>
             <div id="dlcFlowchartWrap" class="dlc-flowchart"></div>
             <div id="dlcNextStepsBox" class="missing-box" style="display:none;"></div>
             <div id="dlcPathwaysGrid" class="dlc-grid"></div>
             <div id="dlcDetailView" class="dlc-detail-view" style="display:none;"></div>
-            <details class="filter-box" open style="margin-top:4px;">
-              <summary><span>Active Objectives &amp; Transmissions</span><span class="count-tag" id="dlcObjCnt">0</span></summary>
-              <div id="dlcObjectivesList" style="padding:8px 10px; font-size:0.88rem; color:var(--text-soft); display:flex; flex-wrap:wrap; gap:6px;"></div>
-            </details>
-            <details class="filter-box">
-              <summary><span>Recorded Campaign Arc History Events</span><span class="count-tag" id="dlcHistCnt">0</span></summary>
-              <div id="dlcHistoryList" style="padding:8px 10px; font-size:0.82rem; color:var(--muted); max-height:220px; overflow:auto; display:flex; flex-wrap:wrap; gap:5px;"></div>
+            <details class="raw-telemetry-box" id="rawTelemetryDetails">
+              <summary>
+                <span>Raw Save Telemetry (Active Objectives &amp; History Events)</span>
+                <span style="display:inline-flex; gap:6px; align-items:center;">
+                  <span class="count-tag" id="dlcObjCnt">0</span>
+                  <span class="count-tag" id="dlcHistCnt">0</span>
+                </span>
+              </summary>
+              <div style="padding:8px 12px 12px 12px; display:flex; flex-direction:column; gap:10px;">
+                <div>
+                  <div style="font-size:0.74rem; color:var(--accent); text-transform:uppercase; letter-spacing:0.06em; margin-bottom:4px;">Active Objectives &amp; Transmissions</div>
+                  <div id="dlcObjectivesList" style="font-size:0.84rem; color:var(--text-soft); display:flex; flex-wrap:wrap; gap:6px;"></div>
+                </div>
+                <div>
+                  <div style="font-size:0.74rem; color:var(--accent); text-transform:uppercase; letter-spacing:0.06em; margin-bottom:4px;">Recorded Campaign Arc History Events</div>
+                  <div id="dlcHistoryList" style="font-size:0.8rem; color:var(--muted); max-height:220px; overflow:auto; display:flex; flex-wrap:wrap; gap:5px;"></div>
+                </div>
+              </div>
             </details>
           </div>
         </div>
@@ -934,6 +1423,100 @@
       </div>
     </div>
   </section>
+
+  <!-- STEP 3: Hardware-Aware Engine.ini Auditor & Tuner -->
+  <section id="view-engine" class="view-pane engine-view">
+    <div class="engine-shell">
+      <div id="engineMw5RunningBanner" class="lock-banner" style="display:none; margin:0; padding:8px 14px; font-size:0.88rem;">
+        <strong>MechWarrior 5 Is Currently Running:</strong> Unreal Engine 4 reads <code>Engine.ini</code> only at game startup. Applying a new profile is safe, and changes will take effect the next time you restart MW5.
+      </div>
+      <div class="engine-grid">
+        <div class="engine-col">
+          <div class="hud-card">
+            <div class="hud-card-title">
+              <span>Hardware &amp; Environment // Telemetry</span>
+              <button type="button" id="engineRefreshBtn" class="mw-btn small ghost" data-tip="Re-scan Windows CPU, DXGI GPU VRAM, RAM, scanned mod count, and current Engine.ini">Refresh Scan</button>
+            </div>
+            <div id="engineOfflineNote" class="phase-note" style="display:none; margin-bottom:8px;">Hardware scanning and Engine.ini file access require running Bay9.exe in hosted desktop mode.</div>
+            <div class="hw-grid">
+              <div class="hw-tile primary-tile"><div class="hw-lbl">Processor (CPU)</div><div id="hwCpuVal" class="hw-val">Waiting...</div></div>
+              <div class="hw-tile primary-tile"><div class="hw-lbl">Cores / Threads</div><div id="hwCoresVal" class="hw-val">Waiting...</div></div>
+              <div class="hw-tile primary-tile"><div class="hw-lbl">Graphics Card (GPU)</div><div id="hwGpuVal" class="hw-val">Waiting...</div></div>
+              <div class="hw-tile primary-tile"><div class="hw-lbl">Dedicated VRAM / RAM</div><div id="hwMemVal" class="hw-val">Waiting...</div></div>
+              <div class="hw-tile"><div class="hw-lbl">Scanned Mod Count</div><div id="hwModsVal" class="hw-val">0</div></div>
+              <div class="hw-tile"><div class="hw-lbl">Backup Status</div><div id="hwBackupVal" class="hw-val">None</div></div>
+            </div>
+            <div class="hw-tile">
+              <div class="hw-lbl">Target Engine.ini Path</div>
+              <div id="hwIniPathVal" class="hw-val">Waiting...</div>
+            </div>
+          </div>
+
+          <div class="hud-card">
+            <div class="hud-card-title"><span>Existing Engine.ini // Diagnostic Audit</span></div>
+            <div id="engineAuditPills" class="audit-pills"></div>
+            <div id="engineAuditList" class="audit-list">
+              <div style="color:var(--muted); font-size:0.85rem;">Click Refresh Scan to audit your active MW5 Engine.ini.</div>
+            </div>
+          </div>
+        </div>
+
+        <div class="engine-col">
+          <div class="hud-card">
+            <div class="hud-card-title">
+              <span>UE4.26 Safe Tuning // Profile Controls</span>
+              <button type="button" id="engineResetOptsBtn" class="mw-btn small ghost" data-tip="Reset all checkboxes and pool sizes to the recommended values for your detected hardware">Reset to Hardware Defaults</button>
+            </div>
+            <div class="engine-opts-grid">
+              <label class="chk" data-tip="Sets r.VSync=0 so frame pacing is controlled by your GPU driver or monitor refresh cap without added input lag"><span class="left"><input type="checkbox" id="optVsyncOff" checked /> <span>Disable VSync (r.VSync=0)</span></span></label>
+              <label class="chk" data-tip="Enables DXGI tearing under D3D11 (r.D3D11.UseAllowTearing=1) for smooth G-Sync and FreeSync borderless fullscreen"><span class="left"><input type="checkbox" id="optAllowTearing" checked /> <span>Allow Tearing (G-Sync / FreeSync)</span></span></label>
+              <label class="chk" data-tip="Sets r.MotionBlurQuality=0 to keep cockpit turns and target silhouettes crisp"><span class="left"><input type="checkbox" id="optMotionBlurOff" checked /> <span>Disable Motion Blur</span></span></label>
+              <label class="chk" data-tip="Sets r.FilmGrain=0 and keeps tonemapper grain quantization enabled to prevent sky banding"><span class="left"><input type="checkbox" id="optFilmGrainOff" checked /> <span>Disable Film Grain</span></span></label>
+              <label class="chk" data-tip="Sets r.SceneColorFringeQuality=0 to remove RGB lens edge distortion"><span class="left"><input type="checkbox" id="optChromaticOff" checked /> <span>Disable Chromatic Aberration</span></span></label>
+              <label class="chk" data-tip="Enables pakcache.CachePerPakFile=1 to reduce repeated disk reads across large mod lists"><span class="left"><input type="checkbox" id="optPakCache" checked /> <span>Enable Pak Read Cache</span></span></label>
+              <label class="chk" style="grid-column: 1 / -1;" data-tip="Raises UE4 Windows audio mixer callback buffer to 2048 frames and 3 queued buffers to prevent audio crackle on 4-core CPUs under heavy load"><span class="left"><input type="checkbox" id="optAudioCushion" /> <span>Audio Mixer Buffer Cushion (recommended for 4-core CPUs or audio crackle under heavy load)</span></span></label>
+            </div>
+            <div class="engine-num-row">
+              <div class="engine-num-field" data-tip="Dedicated VRAM texture streaming pool in MB (safe UE4.26 range: 1536 to 12288 MB, auto-sized to your DXGI VRAM)">
+                <label for="optPoolSizeMb">Texture Pool (MB)</label>
+                <input type="number" id="optPoolSizeMb" min="1536" max="12288" step="512" value="4096" />
+              </div>
+              <div class="engine-num-field" data-tip="Async IO dispatcher cache size in MB for .pak streaming (safe range: 64 to 512 MB, auto-sized to your system RAM)">
+                <label for="optIoCacheMb">Pak IO Cache (MB)</label>
+                <input type="number" id="optIoCacheMb" min="64" max="512" step="32" value="128" />
+              </div>
+              <div class="engine-num-field" data-tip="Post-TAA sharpness (r.Tonemapper.Sharpen, 0.0 to 3.0; 1.5 gives crisp cockpit HUD and terrain detail)">
+                <label for="optSharpen">Tonemapper Sharpen</label>
+                <input type="number" id="optSharpen" min="0" max="3" step="0.1" value="1.5" />
+              </div>
+            </div>
+            <div style="display:flex; gap:8px; flex-wrap:wrap; margin-top:4px;">
+              <button type="button" id="enginePreviewBtn" class="mw-btn small primary" data-tip="Build a clean UE4.26 Engine.ini preview from your current options without modifying disk">Generate Preview</button>
+            </div>
+          </div>
+
+          <div class="hud-card">
+            <div class="hud-card-title">
+              <span>Engine.ini Output // Preview &amp; Apply</span>
+              <div class="engine-preview-tabs">
+                <button type="button" id="engineTabGeneratedBtn" class="mw-btn small primary" data-tip="Show and edit the Bay9-generated UE4.26 Engine.ini preview">Generated Preview</button>
+                <button type="button" id="engineTabCurrentBtn" class="mw-btn small ghost" data-tip="Inspect your current on-disk Engine.ini (read-only) to compare before applying">Current on Disk</button>
+                <button type="button" id="engineCopyBtn" class="mw-btn small ghost" data-tip="Copy the displayed Engine.ini text to your clipboard">Copy</button>
+              </div>
+            </div>
+            <textarea id="enginePreviewText" class="engine-preview-box" spellcheck="false" placeholder="Generated UE4.26 Engine.ini preview will appear here..."></textarea>
+            <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center; justify-content:space-between; margin-top:4px;">
+              <div style="display:flex; gap:8px; flex-wrap:wrap;">
+                <button type="button" id="engineApplyBtn" class="mw-btn primary" data-tip="Saves a one-time Engine.ini.bay9_backup of your original file, then writes the Generated Preview to your MW5 Config folder">Apply Engine.ini (Auto-Backup)</button>
+                <button type="button" id="engineRestoreBtn" class="mw-btn ghost" disabled data-tip="Restore your original Engine.ini from Engine.ini.bay9_backup">Restore Original Backup</button>
+              </div>
+              <span id="engineStatusMsg" style="font-size:0.82rem; color:var(--muted);">Ready</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
 </div>
 
 <div id="tooltip" role="tooltip"></div>
@@ -946,6 +1529,7 @@
 
   const STORAGE = { notes: "mw5_decoder_notes_v1", favs: "mw5_decoder_favs_v1", theme: "mw5_decoder_theme_v3", accent: "mw5_decoder_accent_v3", density: "mw5_decoder_density_v2", font: "mw5_decoder_font_v1", fontSize: "mw5_decoder_fontsize_v1", tooltips: "mw5_decoder_tooltips_v1", iconMode: "bay9_icon_mode_v1", iconIdx: "bay9_icon_idx_v1" };
   const FONT_STACKS = {
+    bay9tactical: '"Bahnschrift", "Rajdhani", "DIN Alternate", "Segoe UI", system-ui, sans-serif',
     segoe: '"Segoe UI", system-ui, -apple-system, Roboto, sans-serif',
     bahnschrift: 'Bahnschrift, "DIN Alternate", "Segoe UI", sans-serif',
     franklin: '"Franklin Gothic Medium", "Arial Narrow", Arial, sans-serif',
@@ -1010,7 +1594,8 @@
     allCategories: [], allMods: [], allSubtypes: [], allTiers: [],
     quickTab: "ALL", alphaFilter: "ALL", search: "", sortKey: "id", sortDir: 1, page: 1, pageSize: 150,
     notes: loadJsonStorage(STORAGE.notes, {}), favs: new Set(loadJsonStorage(STORAGE.favs, [])),
-    saveLoaded: false, saveDirty: false, savePath: "", saveFileName: "", cbills: 0,
+    saveLoaded: false, saveDirty: false, savePath: "", saveFileName: "", saveDisplayName: "", cbills: 0,
+    selectedQuestKey: null, engineIniLoaded: false, engineRecommended: null, enginePreviewMode: "generated", engineGeneratedText: "", engineCurrentDiskText: "",
     hasReputation: false, reputation: 0,
     saveWeapons: [], saveEquipment: [], saveFactions: [], saveMechs: [], savePilots: [], cantinasLocked: true, unlockedTraits: new Set(), cantinaCatalog: [], campaignProgress: null, selectedDlcId: null, activeBayCapacity: 9, mechFilter: "ALL", mechAddTarget: "active", mechAddStripped: false, lastAddedMechId: "", saveTab: "ALL", saveSearch: "", saveSubtype: "ALL", saveTier: "ALL", saveMod: "ALL", saveSortKey: "name", saveSortDir: 1,
     lastAddedItemId: ""
@@ -1036,8 +1621,24 @@
     splitBody: document.getElementById("splitBody"), catInner: document.getElementById("catInner"),
     toggleCatalogBtn: document.getElementById("toggleCatalogBtn"), toggleFiltersBtn: document.getElementById("toggleFiltersBtn"), closeCatalogPaneBtn: document.getElementById("closeCatalogPaneBtn"),
     recentSavesSelect: document.getElementById("recentSavesSelect"), browseSavBtn: document.getElementById("browseSavBtn"), loadSavBtn: document.getElementById("loadSavBtn"), refreshSavesBtn: document.getElementById("refreshSavesBtn"),
-    writeSavBtn: document.getElementById("writeSavBtn"),
-    backupsBtn: document.getElementById("backupsBtn"), cbillsBar: document.getElementById("cbillsBar"), cbillsInput: document.getElementById("cbillsInput"), saveFileMeta: document.getElementById("saveFileMeta"),
+    writeSavBtn: document.getElementById("writeSavBtn"), writeSavNoBakBtn: document.getElementById("writeSavNoBakBtn"),
+    backupsBtn: document.getElementById("backupsBtn"), exportKitBtn: document.getElementById("exportKitBtn"), importKitBtn: document.getElementById("importKitBtn"), importKitInput: document.getElementById("importKitInput"),
+    dlcEarlyWarningBanner: document.getElementById("dlcEarlyWarningBanner"),
+    engineMw5RunningBanner: document.getElementById("engineMw5RunningBanner"),
+    engineTabGeneratedBtn: document.getElementById("engineTabGeneratedBtn"), engineTabCurrentBtn: document.getElementById("engineTabCurrentBtn"), engineCopyBtn: document.getElementById("engineCopyBtn"),
+    engineRefreshBtn: document.getElementById("engineRefreshBtn"), engineOfflineNote: document.getElementById("engineOfflineNote"),
+    hwCpuVal: document.getElementById("hwCpuVal"), hwCoresVal: document.getElementById("hwCoresVal"), hwGpuVal: document.getElementById("hwGpuVal"),
+    hwMemVal: document.getElementById("hwMemVal"), hwModsVal: document.getElementById("hwModsVal"), hwBackupVal: document.getElementById("hwBackupVal"), hwIniPathVal: document.getElementById("hwIniPathVal"),
+    engineAuditPills: document.getElementById("engineAuditPills"), engineAuditList: document.getElementById("engineAuditList"),
+    engineResetOptsBtn: document.getElementById("engineResetOptsBtn"), enginePreviewBtn: document.getElementById("enginePreviewBtn"),
+    enginePreviewText: document.getElementById("enginePreviewText"), engineApplyBtn: document.getElementById("engineApplyBtn"),
+    engineRestoreBtn: document.getElementById("engineRestoreBtn"), engineStatusMsg: document.getElementById("engineStatusMsg"),
+    optVsyncOff: document.getElementById("optVsyncOff"), optAllowTearing: document.getElementById("optAllowTearing"),
+    optMotionBlurOff: document.getElementById("optMotionBlurOff"), optFilmGrainOff: document.getElementById("optFilmGrainOff"),
+    optChromaticOff: document.getElementById("optChromaticOff"), optPakCache: document.getElementById("optPakCache"),
+    optAudioCushion: document.getElementById("optAudioCushion"), optPoolSizeMb: document.getElementById("optPoolSizeMb"),
+    optIoCacheMb: document.getElementById("optIoCacheMb"), optSharpen: document.getElementById("optSharpen"),
+    cbillsBar: document.getElementById("cbillsBar"), cbillsInput: document.getElementById("cbillsInput"), saveFileMeta: document.getElementById("saveFileMeta"),
     saveCountsLabel: document.getElementById("saveCountsLabel"), saveEditorEmpty: document.getElementById("saveEditorEmpty"), saveEditorActive: document.getElementById("saveEditorActive"),
     saveSearchInput: document.getElementById("saveSearchInput"), saveSearchClear: document.getElementById("saveSearchClear"), saveFilterBar: document.getElementById("saveFilterBar"), saveSubtypeFilter: document.getElementById("saveSubtypeFilter"), saveTierFilter: document.getElementById("saveTierFilter"), saveModFilter: document.getElementById("saveModFilter"), saveSortKey: document.getElementById("saveSortKey"), saveSortDirBtn: document.getElementById("saveSortDirBtn"), saveResetFiltersBtn: document.getElementById("saveResetFiltersBtn"), saveFilterMatchCount: document.getElementById("saveFilterMatchCount"), saveTableBody: document.getElementById("saveTableBody"),
     sCntAll: document.getElementById("sCntAll"),
@@ -1120,7 +1721,7 @@
   document.getElementById("resetAccentBtn").addEventListener("click", () => applyTheme(els.themeSelect.value, null));
   els.densityBtn.addEventListener("click", () => applyDensity(document.documentElement.getAttribute("data-density") === "compact" ? "comfortable" : "compact"));
   function applyFont(fontKey) {
-    let val = (fontKey || "segoe").trim();
+    let val = (fontKey || "bay9tactical").trim();
     let stack = FONT_STACKS[val];
     if (!stack) {
       const safeName = val.replace(/["'\\]/g, "");
@@ -1146,7 +1747,7 @@
       const data = await (await fetch("/api/fonts")).json();
       const sysFonts = Array.isArray(data.fonts) ? data.fonts : [];
       if (!sysFonts.length) return;
-      const currentVal = localStorage.getItem(STORAGE.font) || els.fontSelect.value || "segoe";
+      const currentVal = localStorage.getItem(STORAGE.font) || els.fontSelect.value || "bay9tactical";
       const curOptsHtml = els.fontSelect.innerHTML;
       els.fontSelect.innerHTML = `<optgroup label="Quick Presets">${curOptsHtml}</optgroup><optgroup label="All Installed Windows Fonts (${sysFonts.length})">${sysFonts.map(f => `<option value="${escHtml(f)}">${escHtml(f)}</option>`).join("")}</optgroup>`;
       applyFont(currentVal);
@@ -1171,6 +1772,7 @@
     document.getElementById("view-" + view).classList.add("active");
     document.querySelectorAll(".nav-tab").forEach(b => b.classList.toggle("active", b.dataset.view === view));
     if (view === "save" && state.saveLoaded) renderSaveTable();
+    if (view === "engine" && !state.engineIniLoaded) loadEngineIniStatus();
   }
   document.querySelectorAll(".nav-tab").forEach(b => b.addEventListener("click", () => switchView(b.dataset.view)));
   els.goSaveFromSetupBtn.addEventListener("click", () => switchView("save"));
@@ -1305,9 +1907,12 @@
   els.refreshSavesBtn.addEventListener("click", loadRecentSavesList);
   els.browseSavBtn.addEventListener("click", async () => {
     if (!IS_HOSTED) return;
+    const origText = els.browseSavBtn.textContent;
+    els.browseSavBtn.disabled = true;
+    els.browseSavBtn.textContent = "Opening...";
     try {
-      // Issue/bug is: Browse .sav always opened in the default SaveGames root even when a save from another folder was already selected.
-      // Solution is: pass the currently selected save's parent directory as initialPath when available.
+      // Issue/bug is: Browse .sav always opened in the default SaveGames root and gave no visual feedback while Windows opened Explorer.
+      // Solution is: pass the currently selected save's parent directory as initialPath and show immediate button feedback.
       const curSav = (els.recentSavesSelect.value || state.savePath || "").trim();
       const initDir = curSav ? curSav.replace(/[\\/][^\\/]+$/, "") : "";
       const d = await (await fetch("/api/browse-file", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ title: "Select MW5 Save File (.sav)", initialPath: initDir }) })).json();
@@ -1319,6 +1924,10 @@
         await loadSelectedSave(d.path);
       }
     } catch (e) { showToast("Browse failed: " + e.message); }
+    finally {
+      els.browseSavBtn.disabled = false;
+      els.browseSavBtn.textContent = origText;
+    }
   });
   els.loadSavBtn.addEventListener("click", () => { if (els.recentSavesSelect.value) loadSelectedSave(els.recentSavesSelect.value); else showToast("Select a .sav file first."); });
 
@@ -1328,7 +1937,7 @@
       const res = await fetch("/api/save/load", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ savePath: savPath }) });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "Failed to load save");
-      state.saveLoaded = true; state.saveDirty = false; state.savePath = data.SavePath || savPath; state.saveFileName = data.FileName || savPath;
+      state.saveLoaded = true; state.saveDirty = false; state.savePath = data.SavePath || savPath; state.saveFileName = data.FileName || savPath; state.saveDisplayName = data.DisplayName || state.saveFileName;
       // Issue/bug is: filters from a previously loaded save stayed active and could hide items in a newly loaded save.
       // Solution is: reset savegame search, dropdown filters, and mech filter state on every save load.
       state.saveSearch = "";
@@ -1369,17 +1978,21 @@
       els.saveEditorEmpty.style.display = "none";
       els.saveEditorActive.style.display = "flex";
       els.writeSavBtn.disabled = false;
+      if (els.writeSavNoBakBtn) els.writeSavNoBakBtn.disabled = false;
       if (els.backupsBtn) els.backupsBtn.disabled = false;
+      if (els.exportKitBtn) els.exportKitBtn.disabled = false;
+      if (els.importKitBtn) els.importKitBtn.disabled = false;
+      renderDlcEarlyWarningBanner();
       updateSaveStatusUi();
       renderSaveTable();
-      showToast(`Loaded ${state.saveFileName} (${state.saveWeapons.length}W / ${state.saveEquipment.length}E / ${state.saveMechs.length} Mechs / ${state.saveFactions.length} Factions)`);
+      showToast(`Loaded ${state.saveDisplayName || state.saveFileName} (${state.saveWeapons.length}W / ${state.saveEquipment.length}E / ${state.saveMechs.length} Mechs / ${state.saveFactions.length} Factions)`);
     } catch (e) { showToast("Error loading save: " + e.message); }
   }
 
   function markSaveDirty() { state.saveDirty = true; updateSaveStatusUi(); }
   function updateSaveStatusUi() {
     els.navSaveDirty.style.display = state.saveDirty ? "inline-block" : "none";
-    els.saveCountsLabel.textContent = state.saveLoaded ? `${state.saveDirty ? "* UNSAVED | " : ""}${state.saveFileName} | ${state.saveWeapons.length} Weapons | ${state.saveEquipment.length} Equipment & Ammo | ${state.saveMechs.length} Mechs` : "No save loaded";
+    els.saveCountsLabel.textContent = state.saveLoaded ? `${state.saveDirty ? "* UNSAVED | " : ""}${state.saveDisplayName || state.saveFileName} | ${state.saveWeapons.length} Weapons | ${state.saveEquipment.length} Equipment & Ammo | ${state.saveMechs.length} Mechs` : "No save loaded";
     els.sCntWeapons.textContent = String(state.saveWeapons.length);
     els.sCntEquip.textContent = String(state.saveEquipment.length);
     els.sCntAll.textContent = String(state.saveWeapons.length + state.saveEquipment.length);
@@ -1494,12 +2107,13 @@
     }
   }
 
-  async function writeActiveSave() {
+  async function writeActiveSave(skipBackup = false) {
     if (!state.saveLoaded || !IS_HOSTED) return;
     els.writeSavBtn.disabled = true;
+    if (els.writeSavNoBakBtn) els.writeSavNoBakBtn.disabled = true;
     try {
       const payload = {
-        SavePath: state.savePath, Cbills: state.cbills,
+        SavePath: state.savePath, SkipBackup: Boolean(skipBackup), Cbills: state.cbills,
         Reputation: state.hasReputation ? state.reputation : null,
         Weapons: state.saveWeapons.map(x => ({ GuidHex: x.guidHex, AssetType: x.assetType, ItemId: x.itemId, HealthState: x.healthState, Count: x.count })),
         Equipment: state.saveEquipment.map(x => ({ GuidHex: x.guidHex, AssetType: x.assetType, ItemId: x.itemId, HealthState: x.healthState, Count: x.count })),
@@ -1523,11 +2137,19 @@
       for (const f of state.saveFactions) f.origStanding = f.standing;
       updateSaveStatusUi();
       renderSaveTable();
-      showToast(`Saved! Backup created: ${data.backupPath.split(/[\\/]/).pop()}`);
+      if (skipBackup || !data.backupPath) {
+        showToast("Saved changes directly (no backup created).");
+      } else {
+        showToast(`Saved with backup: ${data.backupPath.split(/[\\/]/).pop()}`);
+      }
     } catch (e) { showToast("Save failed: " + e.message); }
-    finally { els.writeSavBtn.disabled = false; }
+    finally {
+      els.writeSavBtn.disabled = false;
+      if (els.writeSavNoBakBtn) els.writeSavNoBakBtn.disabled = false;
+    }
   }
-  els.writeSavBtn.addEventListener("click", writeActiveSave);
+  els.writeSavBtn.addEventListener("click", () => writeActiveSave(false));
+  if (els.writeSavNoBakBtn) els.writeSavNoBakBtn.addEventListener("click", () => writeActiveSave(true));
   if (els.backupsBtn) els.backupsBtn.addEventListener("click", openBackupsDrawer);
 
   async function openBackupsDrawer() {
@@ -1535,28 +2157,35 @@
     try {
       const data = await (await fetch("/api/save/backups", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ savePath: state.savePath }) })).json();
       const baks = data.backups || [];
+      const friendlyName = state.saveDisplayName || state.saveFileName;
       els.detailDrawer.innerHTML = `
         <div class="drawer-head">
-          <div>
-            <h2 style="margin:0; font-size:1.15rem; color:var(--accent);">Save Backup Manager</h2>
-            <div style="font-size:0.82rem; color:var(--muted); margin-top:2px;">${escHtml(state.saveFileName)} (${baks.length} backup${baks.length === 1 ? "" : "s"} found)</div>
+          <div style="min-width:0;">
+            <h2 class="drawer-title">Save Backup Manager</h2>
+            <div class="drawer-sub">${escHtml(friendlyName)} (${baks.length} backup${baks.length === 1 ? "" : "s"} found)</div>
           </div>
           <button type="button" class="mw-btn small ghost" id="closeDrawerBtn">Close</button>
         </div>
-        <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:10px; flex-wrap:wrap;">
-          <span style="font-size:0.84rem; color:var(--text-soft);">Restoring a backup automatically saves a safety copy of your current file first.</span>
-          <button type="button" class="mw-btn small danger" id="pruneBackupsBtn" ${baks.length <= 3 ? "disabled" : ""} data-tip="Delete older .bak files for this save while keeping the 3 most recent backups">Keep Latest 3 (Clean Older)</button>
+        <div class="backup-toolbar">
+          <span style="font-size:0.84rem; color:var(--text-soft); flex:1; min-width:200px;">Restoring a backup replaces your active save cleanly. Use Cleanup Backups to remove backup files for this save.</span>
+          <div style="display:flex; gap:6px; flex-wrap:wrap;">
+            ${baks.length > 3 ? `<button type="button" class="mw-btn small ghost" id="pruneBackupsBtn" data-tip="Delete older .bak files while keeping the 3 most recent backups">Keep Latest 3</button>` : ""}
+            <button type="button" class="mw-btn small danger" id="cleanupAllBackupsBtn" ${baks.length === 0 ? "disabled" : ""} data-tip="Delete all Bay9 backup files for this save">Cleanup Backups</button>
+          </div>
         </div>
         <div id="backupRowsList" style="display:flex; flex-direction:column; gap:8px; max-height:60vh; overflow:auto;">
-          ${baks.length ? baks.map(b => `
-            <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; background:var(--surface-2); border:1px solid var(--border); padding:8px 10px;">
-              <div>
-                <div style="font-weight:700; color:var(--text); font-size:0.88rem;">${escHtml(b.fileName)}</div>
-                <div style="font-size:0.8rem; color:var(--muted);">${escHtml(b.modified)} | ${b.sizeKb} KB</div>
+          ${baks.length ? baks.map((b, idx) => `
+            <div class="backup-row">
+              <div style="min-width:0;">
+                <div style="font-weight:700; color:var(--text); font-size:0.9rem;">${escHtml(friendlyName)} (Backup #${idx + 1})</div>
+                <div style="font-size:0.8rem; color:var(--muted); font-family:var(--mono); margin-top:2px;">${escHtml(b.modified)} | ${b.sizeKb} KB | ${escHtml(b.fileName)}</div>
               </div>
-              <button type="button" class="mw-btn small primary" data-restore-bak="${escHtml(b.fullPath)}">Restore</button>
+              <div class="backup-row-actions">
+                <button type="button" class="mw-btn small primary" data-restore-bak="${escHtml(b.fullPath)}" data-tip="Restore this backup over your active save">Restore</button>
+                <button type="button" class="mw-btn small danger" data-delete-bak="${escHtml(b.fullPath)}" data-tip="Delete this backup file">Delete</button>
+              </div>
             </div>
-          `).join("") : '<div class="phase-note">No automatic <code>.bak_</code> backups found for this save yet. Backups are created automatically whenever you save changes.</div>'}
+          `).join("") : '<div class="phase-note">No backups found for this save. Use Save (With Backup) whenever you want Bay9 to store a restore point.</div>'}
         </div>
       `;
       els.drawerBackdrop.classList.add("open");
@@ -1567,15 +2196,29 @@
         showToast(`Cleaned ${pr.deleted || 0} older backup(s). Kept latest 3.`);
         openBackupsDrawer();
       });
+      const cleanAllBtn = document.getElementById("cleanupAllBackupsBtn");
+      if (cleanAllBtn) cleanAllBtn.addEventListener("click", async () => {
+        if (!confirm(`Delete all ${baks.length} backup file(s) for ${friendlyName}? Your active .sav file will not be touched.`)) return;
+        const pr = await (await fetch("/api/save/prune-backups", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ savePath: state.savePath, deleteAll: true }) })).json();
+        showToast(`Cleaned up ${pr.deleted || 0} backup file(s).`);
+        openBackupsDrawer();
+      });
+      els.detailDrawer.querySelectorAll("[data-delete-bak]").forEach(btn => btn.addEventListener("click", async () => {
+        const bp = btn.dataset.deleteBak;
+        if (!confirm(`Delete backup ${bp.split(/[\\/]/).pop()}?`)) return;
+        const pr = await (await fetch("/api/save/prune-backups", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ savePath: state.savePath, backupPath: bp }) })).json();
+        showToast(pr.deleted ? "Backup deleted." : "Could not delete backup.");
+        openBackupsDrawer();
+      }));
       els.detailDrawer.querySelectorAll("[data-restore-bak]").forEach(btn => btn.addEventListener("click", async () => {
         const bp = btn.dataset.restoreBak;
-        if (!confirm(`Restore ${bp.split(/[\\/]/).pop()} over ${state.saveFileName}?`)) return;
+        if (!confirm(`Restore backup over ${friendlyName}?`)) return;
         const rr = await fetch("/api/save/restore-backup", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ savePath: state.savePath, backupPath: bp }) });
         const rd = await rr.json();
         if (!rr.ok) { showToast("Restore failed: " + (rd.error || "Unknown error")); return; }
         els.drawerBackdrop.classList.remove("open");
         await loadSelectedSave(state.savePath);
-        showToast(`Restored backup cleanly! Safety copy saved as ${(rd.safetyBackup || "").split(/[\\/]/).pop()}`);
+        showToast("Restored backup cleanly.");
       }));
     } catch (e) { showToast("Could not load backups: " + e.message); }
   }
@@ -2221,12 +2864,17 @@
   const DLC_QUEST_GUIDE = {
     base: {
       mainQuests: [
-        { name: "Act 1: First Strike / Extraction / Wrecking Crew / Blackout (A1M1-A1M4)", location: "De Berry & Davion Border (Federated Suns)", rep: "Rep 1-4", reward: "Opens full StarMap travel, Cantinas & Centurion CN9-A" },
-        { name: "Act 2: Reckoning / Distress Call / Lock & Load / Last Stand", location: "Capellan Confederation & Free Worlds League Borders", rep: "Rep 5-10", reward: "Story progression, Hero salvage & high-tier weapons" },
-        { name: "Act 3: The Crucible (Final Campaign Arc)", location: "Draconis Combine & Periphery Border (Kurita Space)", rep: "Rep 11-15", reward: "Nightstar NSR-9J & Main Campaign completion" }
+        { name: "Act 1: First Strike (A1M1)", location: "De Berry (Federated Suns)", rep: "Rep 1", reward: "Starter lance deployment & Davion operational unlock", tokens: ["Act 1, Mission 1", "A1M1", "ResolveAct1", "Act 1 Complete"] },
+        { name: "Act 1: Extraction (A1M2)", location: "Federated Suns Border", rep: "Rep 2", reward: "Dropship navigation & early salvage", tokens: ["Act 1, Mission 2", "A1M2", "ResolveAct1", "Act 1 Complete"] },
+        { name: "Act 1: Wrecking Crew (A1M3)", location: "Federated Suns Border", rep: "Rep 3", reward: "Centurion CN9-A & mid-Act 1 progression", tokens: ["Act 1, Mission 3", "A1M3", "ResolveAct1", "Act 1 Complete"] },
+        { name: "Act 1: Blackout (A1M4)", location: "De Berry & Davion Border", rep: "Rep 4", reward: "Opens full StarMap travel & Cantina network", tokens: ["Act 1, Mission 4", "A1M4", "ResolveAct1", "Act 1 Complete"] },
+        { name: "Act 2: Reckoning", location: "Capellan Border (Liao Space)", rep: "Rep 5", reward: "Story progression & Black Inferno intel", tokens: ["Act 2, Mission 1", "A2M1", "Reckoning"] },
+        { name: "Act 2: Distress Call", location: "Capellan / FWL Border", rep: "Rep 7", reward: "Heavy salvage & StarMap expansion", tokens: ["Act 2, Mission 2", "A2M2", "Distress"] },
+        { name: "Act 2: Lock & Load / Last Stand", location: "Free Worlds League & Kurita Border", rep: "Rep 9", reward: "Assault lance readiness & Act 3 unlock", tokens: ["Act 2, Mission 3", "A2M3", "Act 2, Mission 4", "ResolveAct2"] },
+        { name: "Act 3: The Crucible (Finale)", location: "Draconis Combine & Periphery Border", rep: "Rep 12", reward: "Nightstar NSR-9J & Main Campaign completion", tokens: ["Act 3", "Crucible", "ResolveAct3"] }
       ],
       sideQuests: [
-        { name: "High Reward Quests (Great House Border Chains)", location: "Conflict Zones across Davion, Kurita, Liao, Marik & Steiner", rep: "Rep 4-14", reward: "Tier 4-5 Weapons, Rare Mechs & Major Faction Standing" }
+        { name: "High Reward Quests (Great House Chains)", location: "Conflict Zones across Davion, Kurita, Liao, Marik & Steiner", rep: "Rep 4-14", reward: "Tier 4-5 Weapons, Rare Mechs & Major Faction Standing" }
       ]
     },
     dlc1: {
@@ -2322,11 +2970,74 @@
     const cp = state.campaignProgress;
     if (!cp) return;
     els.dlcCurrentDate.textContent = cp.CurrentDateDisplay || "Unknown";
-    els.dlcDaysElapsed.textContent = `Day ${cp.DaysElapsed || 0} (Started ${cp.StartDateDisplay || "Unknown"})${cp.TrackedObjective ? " | Tracked: " + cp.TrackedObjective : ""}`;
+    const locPart = cp.CurrentSystemName ? ` | System: ${cp.CurrentSystemName}${cp.CurrentRegion ? " (" + cp.CurrentRegion + ")" : ""}` : "";
+    els.dlcDaysElapsed.textContent = `Day ${cp.DaysElapsed || 0} (Started ${cp.StartDateDisplay || "Unknown"})${locPart}${cp.TrackedObjective ? " | Tracked: " + cp.TrackedObjective : ""}`;
 
     const pathways = cp.DlcPathways || [];
     const byId = Object.fromEntries(pathways.map(p => [p.Id, p]));
     const curYr = Number(cp.CurrentYear || 3015);
+
+    function buildDlcTimerMeta(d) {
+      if (!d) return { shortText: "No Expiry", fullText: "No Hard Expiry", travelHint: "Safe to travel and refit freely.", cls: "t-ok" };
+      const st = d.Status || "Upcoming";
+      const dTrig = (typeof d.DaysToTrigger === "number") ? d.DaysToTrigger : null;
+      const dDead = (typeof d.DaysToDeadline === "number") ? d.DaysToDeadline : null;
+      const fmtCompact = (days) => {
+        const abs = Math.abs(Math.round(days));
+        if (abs >= 365) {
+          const y = Math.floor(abs / 365);
+          const m = Math.floor((abs % 365) / 30);
+          return m > 0 ? `${y}y ${m}m` : `${y}y`;
+        }
+        return `${abs}d`;
+      };
+      if (st === "Completed") return { shortText: "Completed", fullText: "Completed", travelHint: "Arc finished in this save.", cls: "t-ok" };
+      if (st === "Missed") {
+        const ago = dDead !== null ? fmtCompact(dDead) : "";
+        return { shortText: "Missed", fullText: d.Countdown || "Window Closed", travelHint: ago ? `Deadline passed ${ago} ago. Replayable via Import Career Save.` : "Deadline passed.", cls: "t-missed" };
+      }
+      if (dDead !== null && (st === "Available" || st === "Active") && dDead >= 0) {
+        const urg = dDead <= 180;
+        return {
+          shortText: `${fmtCompact(dDead)} LEFT`,
+          fullText: `DEADLINE IN ${dDead} DAYS (${fmtCompact(dDead)} left)`,
+          travelHint: dDead <= 90
+            ? `CRITICAL TRAVEL BUFFER: Only ${dDead} days left. Accept Priority Transmission now before making any StarMap jump or long refit.`
+            : `Keep StarMap jumps and Mech refits well under ${dDead} days so you do not miss the expiry deadline.`,
+          cls: urg ? "t-urgent" : "t-warn"
+        };
+      }
+      if (st === "Upcoming" && dTrig !== null && dTrig > 0) {
+        if (dTrig <= 90) {
+          return {
+            shortText: `IN ${dTrig}d!`,
+            fullText: `TRIGGERS IN ${dTrig} DAYS (IMMINENT)`,
+            travelHint: `IMMINENT: Avoid multi-month StarMap jumps or long refits. Stay ready to accept within ${dTrig} days.`,
+            cls: "t-urgent"
+          };
+        }
+        if (dTrig <= 365) {
+          return {
+            shortText: `IN ${dTrig}d`,
+            fullText: `TRIGGERS IN ${dTrig} DAYS (${fmtCompact(dTrig)})`,
+            travelHint: `Early Warning: Less than 1 year until trigger. Wrap up heavy Mech refits and plan your StarMap route.`,
+            cls: "t-warn"
+          };
+        }
+        return {
+          shortText: `In ${fmtCompact(dTrig)}`,
+          fullText: `Triggers in ${fmtCompact(dTrig)} (${dTrig.toLocaleString()} days)`,
+          travelHint: d.HasExpiry ? "Time-gated DLC (watch travel time once inside 1 year)." : "No hard expiry once triggered.",
+          cls: ""
+        };
+      }
+      return {
+        shortText: "No Expiry",
+        fullText: d.Countdown || "No Hard Expiry",
+        travelHint: "Permanent questline. Safe to travel at your own pace without missing a deadline.",
+        cls: "t-ok"
+      };
+    }
 
     // 1. Visual Interactive 10-Node Chronological Flowchart (Base + ALL 9 DLCs)
     if (els.dlcFlowchartWrap) {
@@ -2356,6 +3067,7 @@
             <div class="flow-year">${escHtml(n.year)}</div>
             <div class="flow-name">${escHtml(n.short)}</div>
             <div class="flow-sub">${escHtml(d.Status)}</div>
+            <div class="flow-timer ${buildDlcTimerMeta(d).cls}">${escHtml(buildDlcTimerMeta(d).shortText)}</div>
           </div>
           ${arrowHtml}
         </div>`;
@@ -2402,26 +3114,236 @@
       }
     }
 
-    // 3. Focused Single-DLC Quest & Location View vs. All DLC Cards Overview
+    // Issue/bug is: Company Readiness compared raw Reputation XP (such as 875) directly against Rep Level (1 to 15).
+    // Solution is: convert MW5 Reputation XP into Reputation Level 1 to 15 while keeping raw XP visible in parentheses.
+    function repXpToLevel(rawVal) {
+      const xp = Number(rawVal || 0);
+      if (xp <= 15) return { level: Math.max(1, Math.round(xp)), xp: xp, isRawXp: false };
+      const thresholds = [0, 150, 450, 850, 1350, 1950, 2650, 3450, 4350, 5350, 6450, 7650, 8950, 10350, 11850];
+      let lvl = 1;
+      for (let i = 0; i < thresholds.length; i++) {
+        if (xp >= thresholds[i]) lvl = i + 1;
+      }
+      return { level: Math.min(15, lvl), xp: xp, isRawXp: true };
+    }
+
+    const saveSignals = [
+      ...(cp.ActiveObjectives || []),
+      ...(cp.HistoryEvents || []),
+      cp.TrackedObjective || ""
+    ].map(s => String(s || "").toLowerCase());
+
+    // Issue/bug is: the DLC detail screen showed a flat quest table that did not clearly separate completed stages, the next active stage, remaining stages, or parallel side chains.
+    // Solution is: evaluate each stage against live save objectives and history signals to drive the linear Mission Progression Flowchart, parallel side-quest track, and 4-card Tactical Mission Briefing.
+    function evaluateStagesForDlc(dlcId, pathway, guideObj) {
+      const mainList = (guideObj && guideObj.mainQuests) ? guideObj.mainQuests : [];
+      const st = pathway ? pathway.Status : "Upcoming";
+      const summaryLower = String((pathway && pathway.Summary) || "").toLowerCase();
+      const act1Done = summaryLower.includes("act 1 complete") || saveSignals.some(x => x.includes("resolveact1") || x.includes("act 1, mission 4"));
+      let foundUpNext = false;
+      return mainList.map((r, idx) => {
+        let stageState = "locked";
+        if (st === "Completed") {
+          stageState = "done";
+        } else if (st === "Missed") {
+          stageState = "locked";
+        } else if (st === "Upcoming") {
+          stageState = idx === 0 ? "remaining" : "locked";
+        } else {
+          const toks = Array.isArray(r.tokens) ? r.tokens : [];
+          const matchedToken = toks.some(t => saveSignals.some(sig => sig.includes(String(t).toLowerCase())));
+          const inferredAct1 = (dlcId === "base" && idx < 4 && act1Done);
+          if (matchedToken || inferredAct1) {
+            stageState = "done";
+          } else if (!foundUpNext) {
+            stageState = "upnext";
+            foundUpNext = true;
+          } else if (idx === 1 || (foundUpNext && stageState !== "done")) {
+            stageState = "remaining";
+          }
+        }
+        return { ...r, _stageState: stageState, _stageIdx: idx, _group: "Main Questline", _gKey: `main:${idx}` };
+      });
+    }
+
+    // 3. Focused Single-DLC Mission Progression Flowchart vs. All DLC Cards Overview
     if (state.selectedDlcId && byId[state.selectedDlcId]) {
       const d = byId[state.selectedDlcId];
       const guide = DLC_QUEST_GUIDE[state.selectedDlcId] || { mainQuests: [], sideQuests: [] };
       els.dlcPathwaysGrid.style.display = "none";
       els.dlcDetailView.style.display = "flex";
-      const renderQuestTable = (rows) => `
-        <div class="table-wrap" style="border:1px solid var(--border);">
-          <table>
-            <thead><tr><th style="width:34%;">Quest / Mission</th><th style="width:28%;">StarMap Location / Region</th><th style="width:12%;">Rec. Rep</th><th style="width:26%;">Key Rewards / Notes</th></tr></thead>
-            <tbody>
-              ${rows.map(r => `<tr>
-                <td><strong style="color:var(--text);">${escHtml(r.name)}</strong></td>
-                <td style="color:var(--accent);">${escHtml(r.location)}</td>
-                <td><span class="stat-chip">${escHtml(r.rep)}</span></td>
-                <td style="color:var(--text-soft);">${escHtml(r.reward)}</td>
-              </tr>`).join("")}
-            </tbody>
-          </table>
-        </div>`;
+
+      const mainStages = evaluateStagesForDlc(state.selectedDlcId, d, guide);
+      const sideStages = (guide.sideQuests || []).map((r, i) => ({
+        ...r,
+        _stageState: d.Status === "Completed" ? "done" : ((d.Status === "Active" || d.Status === "Available") ? "upnext" : "locked"),
+        _group: "Side / High Reward Quest",
+        _gKey: `side:${i}`
+      }));
+      const allFlat = [...mainStages, ...sideStages];
+
+      if (!state.selectedQuestKey || !allFlat.some(x => x._gKey === state.selectedQuestKey)) {
+        const upNextStage = mainStages.find(x => x._stageState === "upnext");
+        state.selectedQuestKey = upNextStage ? upNextStage._gKey : (allFlat.length ? allFlat[0]._gKey : null);
+      }
+
+      const dlcTm = buildDlcTimerMeta(d);
+      const getQuestTimeMeta = (r, isMain) => {
+        if (!isMain && !/Time-Gated|Priority Transmission|3026|3028|3031|3034|3038|3039|3040|3049|3051|3055|3058/i.test(`${r.name} ${r.location}`)) {
+          return { shortText: "No Expiry", fullText: "No Hard Expiry (Side / Ongoing Quest)", travelHint: "This side quest does not expire from StarMap travel.", cls: "t-ok" };
+        }
+        return dlcTm;
+      };
+
+      const doneCnt = mainStages.filter(x => x._stageState === "done").length;
+      const nextCnt = mainStages.filter(x => x._stageState === "upnext").length;
+      const remCnt = Math.max(0, mainStages.length - doneCnt - nextCnt);
+      const totalMain = Math.max(1, mainStages.length);
+      const donePct = Math.round((doneCnt / totalMain) * 100);
+      const nextPct = Math.round((nextCnt / totalMain) * 100);
+
+      const flowchartHtml = mainStages.length ? `
+        <div class="tactical-sec-head"><span>Mission Progression Flowchart</span></div>
+        <div class="mp-summary-row">
+          <div style="display:flex; gap:10px; align-items:center; flex-wrap:wrap;">
+            <span style="color:var(--ok);">${doneCnt} DONE</span>
+            <span style="color:var(--muted);">|</span>
+            <span style="color:var(--accent);">${nextCnt} UP NEXT</span>
+            <span style="color:var(--muted);">|</span>
+            <span style="color:var(--text-soft);">${remCnt} REMAINING</span>
+          </div>
+          <span style="color:var(--muted); font-weight:400;">Click any mission card to open its Tactical Briefing below</span>
+        </div>
+        <div class="mp-progress-bar">
+          <div class="mp-seg-done" style="width:${donePct}%;"></div>
+          <div class="mp-seg-next" style="width:${nextPct}%;"></div>
+        </div>
+        <div class="mp-track">
+          ${mainStages.map((s, idx) => {
+            const sel = state.selectedQuestKey === s._gKey ? "selected-stage" : "";
+            const stCls = s._stageState === "done" ? "st-done" : (s._stageState === "upnext" ? "st-upnext" : (s._stageState === "remaining" ? "" : "st-locked"));
+            const bCls = s._stageState === "done" ? "b-done" : (s._stageState === "upnext" ? "b-upnext" : (s._stageState === "remaining" ? "b-remaining" : "b-locked"));
+            const bTxt = s._stageState === "done" ? "Done" : (s._stageState === "upnext" ? "Up Next" : (s._stageState === "remaining" ? "Remaining" : "Locked"));
+            const qtm = getQuestTimeMeta(s, true);
+            const arrowHtml = idx < mainStages.length - 1 ? `<div class="mp-arrow ${s._stageState === "done" ? "done" : ""}">&rarr;</div>` : "";
+            return `<div class="mp-step">
+              <div class="mp-node ${stCls} ${sel}" data-quest-key="${escHtml(s._gKey)}" data-tip="Click to inspect ${escHtml(s.name)}">
+                <span class="mp-badge ${bCls}">${escHtml(bTxt)}</span>
+                <div class="mp-name">${escHtml(s.name)}</div>
+                <div class="mp-meta">${escHtml(s.location)}<br/>${escHtml(s.rep)} | ${escHtml(qtm.shortText)}</div>
+              </div>
+              ${arrowHtml}
+            </div>`;
+          }).join("")}
+        </div>` : "";
+
+      const sideTrackHtml = sideStages.length ? `
+        <div class="tactical-sec-head"><span>Side Quests &amp; High Reward Chains</span></div>
+        <div class="side-track">
+          ${sideStages.map(s => {
+            const sel = state.selectedQuestKey === s._gKey ? "selected-stage" : "";
+            const bCls = s._stageState === "done" ? "b-done" : (s._stageState === "upnext" ? "b-upnext" : "b-locked");
+            const bTxt = s._stageState === "done" ? "Done" : (s._stageState === "upnext" ? "Active" : "Upcoming");
+            return `<div class="side-card ${sel}" data-quest-key="${escHtml(s._gKey)}" data-tip="Click to inspect ${escHtml(s.name)}">
+              <div class="side-card-head">
+                <strong style="font-size:0.84rem; color:var(--text);">${escHtml(s.name)}</strong>
+                <span class="mp-badge ${bCls}">${escHtml(bTxt)}</span>
+              </div>
+              <div style="font-size:0.76rem; color:var(--accent);">${escHtml(s.location)}</div>
+              <div style="font-size:0.75rem; color:var(--muted);">${escHtml(s.rep)} | ${escHtml(s.reward)}</div>
+            </div>`;
+          }).join("")}
+        </div>` : "";
+
+      const selIdx = allFlat.findIndex(x => x._gKey === state.selectedQuestKey);
+      const selQ = selIdx >= 0 ? allFlat[selIdx] : null;
+      let briefingHtml = "";
+      if (selQ) {
+        const repMatch = /(\d+)/.exec(String(selQ.rep || ""));
+        const reqRep = repMatch ? parseInt(repMatch[1], 10) : 0;
+        const repInfo = repXpToLevel(state.reputation);
+        const repReadout = repInfo.isRawXp ? `Rep Level ${repInfo.level} (${repInfo.xp.toLocaleString()} XP)` : `Rep Level ${repInfo.level}`;
+        const repStatusHtml = reqRep > 0
+          ? (repInfo.level >= reqRep
+            ? `<span class="qb-badge-ok">Ready (${repReadout} meets Rec. Rep ${reqRep})</span>`
+            : `<span class="qb-badge-warn">Below Recommended Rep (${repReadout} vs Rec. Rep ${reqRep})</span>`)
+          : `<span class="qb-badge-ok">Open to any Mercenary Reputation level (${repReadout})</span>`;
+
+        const isPriority = /Priority Transmission/i.test(selQ.location || "");
+        const nextQ = (selIdx >= 0 && selIdx + 1 < allFlat.length) ? allFlat[selIdx + 1] : null;
+        const prevQ = (selIdx > 0) ? allFlat[selIdx - 1] : null;
+        const prereqLine = prevQ
+          ? `Requires: ${prevQ.name} (${prevQ._stageState === "done" ? "DONE" : "Pending"})`
+          : `Entry stage for ${d.Title} (${d.Window})`;
+        const nextLine = nextQ
+          ? `Unlocks: ${nextQ.name} (${nextQ.location})`
+          : `Final tracked stage in ${d.Title}. Check the top timeline for the next chronological DLC.`;
+
+        const checklistItems = isPriority
+          ? [
+              `Wait for Priority Transmission alert (${d.Window}) in Dropship Home.`,
+              `Repair at least 2 full Lances before accepting to survive back-to-back missions.`,
+              `Verify ${repReadout} meets ${selQ.rep || "recommended"} readiness.`,
+              `Accept before making any long StarMap jump that could pass the deadline.`
+            ]
+          : [
+              `Open StarMap and navigate to ${selQ.location}.`,
+              `Locate the yellow Campaign or High Reward Quest contract icon.`,
+              `Verify ${repReadout} meets ${selQ.rep || "recommended"} readiness.`,
+              `Deploy lance and claim rewards: ${selQ.reward}.`
+            ];
+
+        const qtm = getQuestTimeMeta(selQ, selQ._gKey.startsWith("main:"));
+        briefingHtml = `
+          <div class="quest-briefing-panel" id="questBriefingPanel">
+            <div class="qb-head">
+              <div>
+                <div class="qb-lbl">${escHtml(selQ._group)} // Tactical Mission Briefing</div>
+                <div class="qb-title">${escHtml(selQ.name)}</div>
+              </div>
+              <div style="display:flex; gap:6px; flex-wrap:wrap;">
+                <button type="button" id="qbCopyLocBtn" class="mw-btn small ghost" data-tip="Copy this StarMap region or system name to your clipboard">Copy StarMap Target</button>
+                <button type="button" id="qbPrevBtn" class="mw-btn small ghost" ${prevQ ? "" : "disabled"}>&larr; Prev Stage</button>
+                <button type="button" id="qbNextBtn" class="mw-btn small primary" ${nextQ ? "" : "disabled"}>Next Stage &rarr;</button>
+              </div>
+            </div>
+            <div class="dlc-timer-bar ${qtm.cls}">
+              <div>${escHtml(qtm.fullText)} | ${escHtml(d.Window)}</div>
+              <div class="dlc-travel-hint">${escHtml(qtm.travelHint)}</div>
+            </div>
+            <div class="qb-grid">
+              <div class="qb-cell">
+                <div class="qb-lbl">Mission Status &amp; Time Window</div>
+                <div class="qb-val">
+                  <strong style="color:var(--accent);">${escHtml(selQ.location)}</strong><br/>
+                  <span>Stage ${selIdx + 1} of ${allFlat.length} (${escHtml(selQ._stageState.toUpperCase())})</span><br/>
+                  <span style="color:var(--muted);">Window: ${escHtml(d.Window)} | ${escHtml(qtm.shortText)}</span>
+                </div>
+              </div>
+              <div class="qb-cell">
+                <div class="qb-lbl">What Needs To Be Done Next</div>
+                <ul class="qb-checklist">
+                  ${checklistItems.map(it => `<li><span class="qb-check-box">[ ]</span><span>${escHtml(it)}</span></li>`).join("")}
+                </ul>
+              </div>
+              <div class="qb-cell">
+                <div class="qb-lbl">Prerequisites &amp; Unlocks</div>
+                <div class="qb-val">
+                  <div>${escHtml(prereqLine)}</div>
+                  <div style="margin-top:4px;"><strong>Rewards:</strong> ${escHtml(selQ.reward)}</div>
+                  <div style="margin-top:4px; color:var(--text-soft);">${escHtml(nextLine)}</div>
+                </div>
+              </div>
+              <div class="qb-cell">
+                <div class="qb-lbl">Company Readiness &amp; DLC Status</div>
+                <div class="qb-val">
+                  ${repStatusHtml}<br/>
+                  <span style="color:var(--muted);">DLC Status: ${escHtml(d.Status)} (${escHtml(d.Countdown || d.Window)})</span>
+                </div>
+              </div>
+            </div>
+          </div>`;
+      }
 
       els.dlcDetailView.innerHTML = `
         <div class="rep-hero-bar">
@@ -2433,13 +3355,40 @@
           <span style="font-size:0.85rem; color:var(--accent); font-weight:700;">${escHtml(d.Window)} | ${escHtml(d.Countdown || "")}</span>
         </div>
         <div class="phase-note">${escHtml(d.Summary)}</div>
-        ${guide.mainQuests.length ? `<div class="quest-section-title">Main Questline &amp; Locations</div>${renderQuestTable(guide.mainQuests)}` : ""}
-        ${guide.sideQuests.length ? `<div class="quest-section-title">Relevant Side Quests / High Reward Quests</div>${renderQuestTable(guide.sideQuests)}` : ""}
+        ${flowchartHtml}
+        ${sideTrackHtml}
+        ${briefingHtml}
       `;
       document.getElementById("backToAllDlcsBtn").addEventListener("click", () => {
         state.selectedDlcId = null;
+        state.selectedQuestKey = null;
         renderSaveDlc();
       });
+      els.dlcDetailView.querySelectorAll("[data-quest-key]").forEach(rowEl => {
+        rowEl.addEventListener("click", () => {
+          state.selectedQuestKey = rowEl.dataset.questKey;
+          renderSaveDlc();
+          const panel = document.getElementById("questBriefingPanel");
+          if (panel) panel.scrollIntoView({ behavior: "smooth", block: "nearest" });
+        });
+      });
+      if (selQ) {
+        const copyBtn = document.getElementById("qbCopyLocBtn");
+        if (copyBtn) copyBtn.addEventListener("click", async () => {
+          try { await navigator.clipboard.writeText(selQ.location || ""); showToast("Copied StarMap target: " + selQ.location); }
+          catch { showToast("Copy failed."); }
+        });
+        const prevBtn = document.getElementById("qbPrevBtn");
+        if (prevBtn && selIdx > 0) prevBtn.addEventListener("click", () => {
+          state.selectedQuestKey = allFlat[selIdx - 1]._gKey;
+          renderSaveDlc();
+        });
+        const nextBtn = document.getElementById("qbNextBtn");
+        if (nextBtn && selIdx >= 0 && selIdx + 1 < allFlat.length) nextBtn.addEventListener("click", () => {
+          state.selectedQuestKey = allFlat[selIdx + 1]._gKey;
+          renderSaveDlc();
+        });
+      }
     } else {
       els.dlcDetailView.style.display = "none";
       els.dlcPathwaysGrid.style.display = "grid";
@@ -2457,8 +3406,11 @@
             <span class="standing-badge dlc-status-${escHtml(d.Status)}">${escHtml(d.Status)}</span>
           </div>
           <div style="font-size:0.82rem; color:var(--muted);">${escHtml(d.Window)}</div>
-          ${d.Countdown ? `<div class="dlc-countdown ${urgCls}">${escHtml(d.Countdown)}</div>` : ""}
-          <div style="font-size:0.86rem; color:var(--text-soft); line-height:1.4;">${escHtml(d.Summary)}</div>
+          <div class="dlc-timer-bar ${buildDlcTimerMeta(d).cls}">
+            <div>${escHtml(buildDlcTimerMeta(d).fullText)}</div>
+            <div class="dlc-travel-hint">${escHtml(buildDlcTimerMeta(d).travelHint)}</div>
+          </div>
+          <div style="font-size:0.85rem; color:var(--text-soft); line-height:1.4;">${escHtml(d.Summary)}</div>
           <div style="font-size:0.78rem; color:var(--accent); font-weight:700; margin-top:2px;">Click to view quests &amp; locations &rarr;</div>
         `;
         card.addEventListener("click", () => {
@@ -2508,13 +3460,13 @@
     }
 
     const objs = cp.ActiveObjectives || [];
-    els.dlcObjCnt.textContent = String(objs.length);
+    els.dlcObjCnt.textContent = `${objs.length} entries`;
     els.dlcObjectivesList.innerHTML = objs.length
       ? objs.map(o => `<span class="stat-chip" data-tip="Internal MW5 ID: ${escHtml(o)}">${escHtml(humanizeMw5Id(o))}</span>`).join("")
       : '<span style="color:var(--muted);">No active objectives found.</span>';
 
     const hist = (cp.HistoryEvents || []).filter(h => !/^AddDefaultCodexEntries/i.test(h));
-    els.dlcHistCnt.textContent = String(hist.length);
+    els.dlcHistCnt.textContent = `${hist.length} events`;
     els.dlcHistoryList.innerHTML = hist.length
       ? hist.filter(h => !q || `${h} ${humanizeMw5Id(h)}`.toLowerCase().includes(q)).map(h => `<span class="stat-chip" data-tip="Internal MW5 ID: ${escHtml(h)}">${escHtml(humanizeMw5Id(h))}</span>`).join("")
       : '<span style="color:var(--muted);">No campaign history events found.</span>';
@@ -3088,7 +4040,14 @@
   async function init() {
     applyTheme(localStorage.getItem(STORAGE.theme) || "mechlab-amber", localStorage.getItem(STORAGE.accent));
     applyDensity(localStorage.getItem(STORAGE.density) || "comfortable");
-    applyFont(localStorage.getItem(STORAGE.font) || "segoe");
+    // Issue/bug is: Bay9 defaulted to Segoe UI on startup instead of the tactical HUD font from the storyboard.
+    // Solution is: default to bay9tactical (Bahnschrift) on startup with a one-time migration from the old default segoe while preserving custom font choices.
+    let savedFont = localStorage.getItem(STORAGE.font);
+    if (!localStorage.getItem("bay9_font_v120_migrated")) {
+      if (!savedFont || savedFont === "segoe") savedFont = "bay9tactical";
+      try { localStorage.setItem("bay9_font_v120_migrated", "1"); } catch {}
+    }
+    applyFont(savedFont || "bay9tactical");
   loadSystemFonts();
   applyIconMode(localStorage.getItem(STORAGE.iconMode) || "rotate", true);
     applyFontSize(localStorage.getItem(STORAGE.fontSize) || "10pt");
@@ -3131,8 +4090,745 @@
     }
     switchView("setup");
   }
+
+  // =========================================================================
+  // Phase 1 (v1.1.0): DLC Early Warning Banner, Gear Kit Export/Import,
+  // and Hardware-Aware Engine.ini Auditor & Tuner
+  // =========================================================================
+
+  function renderDlcEarlyWarningBanner() {
+    if (!els.dlcEarlyWarningBanner) return;
+    const cp = state.campaignProgress;
+    const pathways = (cp && Array.isArray(cp.DlcPathways)) ? cp.DlcPathways : [];
+    const flagged = pathways.filter(d => d.Urgency === "Urgent" || d.Urgency === "Approaching");
+    if (!flagged.length) {
+      els.dlcEarlyWarningBanner.style.display = "none";
+      els.dlcEarlyWarningBanner.classList.remove("urgent");
+      return;
+    }
+    const hasUrgent = flagged.some(d => d.Urgency === "Urgent");
+    els.dlcEarlyWarningBanner.classList.toggle("urgent", hasUrgent);
+    const label = hasUrgent ? "DLC Urgent Alert" : "DLC Early Warning (Within 1 Year)";
+    const dateStr = cp.CurrentDateDisplay ? ` [Current Date: ${escHtml(cp.CurrentDateDisplay)}]` : "";
+    const parts = flagged.map(a => `<strong>${escHtml(a.Title)}</strong> (${escHtml(a.Countdown)})`).join(" | ");
+    els.dlcEarlyWarningBanner.innerHTML =
+      `<div class="dlc-early-text"><strong>${label}${dateStr}:</strong> ${parts}</div>` +
+      `<button type="button" id="jumpToDlcTabBtn" class="mw-btn small primary">View DLC Timeline</button>`;
+    els.dlcEarlyWarningBanner.style.display = "flex";
+    const btn = document.getElementById("jumpToDlcTabBtn");
+    if (btn) {
+      btn.addEventListener("click", () => {
+        state.saveTab = "Dlc";
+        document.querySelectorAll("[data-stab]").forEach(x => x.classList.toggle("active", x.dataset.stab === "Dlc"));
+        renderSaveTable();
+      });
+    }
+  }
+
+  function exportGearKit() {
+    if (!state.saveLoaded) { showToast("Load a .sav file first."); return; }
+    const mapRow = (row, bucket) => {
+      const meta = state.catalogByItemId.get(String(row.itemId || "").toLowerCase());
+      return {
+        itemId: row.itemId,
+        assetType: row.assetType || (bucket === "Weapons" ? "MWProjectileWeaponDataAsset" : "MWEquipmentDataAsset"),
+        bucket,
+        count: Number(row.count || 1),
+        displayName: meta ? (meta.displayName || row.itemId) : row.itemId,
+        sourceMod: meta ? (meta.sourceMod || "") : ""
+      };
+    };
+    const payload = {
+      schema: "bay9_kit_v1",
+      bay9Version: "1.2.0",
+      exportedAt: new Date().toISOString(),
+      sourceSave: state.saveFileName || "",
+      weapons: state.saveWeapons.map(r => mapRow(r, "Weapons")),
+      equipment: state.saveEquipment.map(r => mapRow(r, "Equipment"))
+    };
+    const baseName = (state.saveFileName || "save").replace(/\.sav$/i, "").replace(/[^a-zA-Z0-9_-]+/g, "_");
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = `bay9_kit_${baseName}.json`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1500);
+    showToast(`Exported ${payload.weapons.length} weapons and ${payload.equipment.length} equipment entries.`);
+  }
+
+  function importGearKitObject(obj) {
+    if (!state.saveLoaded) { showToast("Load a .sav file first."); return; }
+    if (!obj || typeof obj !== "object") { showToast("Invalid JSON kit file."); return; }
+
+    const incoming = [];
+    if (Array.isArray(obj.weapons)) {
+      for (const w of obj.weapons) incoming.push({ ...w, _hintBucket: "Weapons" });
+    }
+    if (Array.isArray(obj.equipment)) {
+      for (const e of obj.equipment) incoming.push({ ...e, _hintBucket: "Equipment" });
+    }
+    const listCandidates = obj.items || obj.shoppingList || obj.shopping_list || obj.gear || [];
+    if (Array.isArray(listCandidates)) {
+      for (const it of listCandidates) incoming.push({ ...it });
+    }
+
+    if (!incoming.length) {
+      showToast("No weapons or equipment entries found in JSON.");
+      return;
+    }
+
+    let mergedCount = 0;
+    let addedCount = 0;
+    let skippedMechs = 0;
+    let skippedInvalid = 0;
+    let unmatchedCount = 0;
+    const hasCatalog = state.entries.length > 0;
+
+    for (const raw of incoming) {
+      const rawId = String(raw.itemId || raw.ItemId || raw.id || raw.assetId || "").trim();
+      if (!rawId) { skippedInvalid++; continue; }
+      const qty = Math.max(1, parseInt(raw.count ?? raw.qty ?? raw.quantity ?? 1, 10) || 1);
+      const lower = rawId.toLowerCase();
+      const meta = state.catalogByItemId.get(lower);
+      if (hasCatalog && !meta) unmatchedCount++;
+
+      const catHint = String(raw.bucket || raw.category || raw._hintBucket || (meta ? meta.category : "") || "").toLowerCase();
+      if (catHint === "mechs" || (meta && meta.category === "Mechs")) {
+        skippedMechs++;
+        continue;
+      }
+
+      const isWeapon = catHint === "weapons"
+        || (meta && meta.category === "Weapons")
+        || String(raw.assetType || "").includes("WeaponDataAsset");
+      const targetList = isWeapon ? state.saveWeapons : state.saveEquipment;
+      const canonicalId = meta ? meta.itemId : rawId;
+      const assetType = raw.assetType || (meta ? meta.assetType : "") || (isWeapon ? "MWProjectileWeaponDataAsset" : "MWEquipmentDataAsset");
+
+      const existing = targetList.find(x => x.itemId.toLowerCase() === canonicalId.toLowerCase());
+      if (existing) {
+        existing.count += qty;
+        mergedCount++;
+      } else {
+        targetList.unshift({
+          guidHex: "",
+          assetType,
+          itemId: canonicalId,
+          healthState: "EMWHealthState::Healthy",
+          count: qty,
+          origCount: 0,
+          bucket: isWeapon ? "Weapons" : "Equipment"
+        });
+        addedCount++;
+      }
+    }
+
+    if (addedCount > 0 || mergedCount > 0) {
+      markSaveDirty();
+      renderSaveTable();
+    }
+    const notes = [`${addedCount} added`, `${mergedCount} merged`];
+    if (unmatchedCount > 0) notes.push(`${unmatchedCount} not found in scanned catalog`);
+    if (!hasCatalog) notes.push("catalog not scanned yet (used fallback asset types)");
+    if (skippedMechs > 0) notes.push(`${skippedMechs} chassis skipped (add Mechs to Cold Storage separately)`);
+    if (skippedInvalid > 0) notes.push(`${skippedInvalid} blank entries skipped`);
+    showToast("Kit import complete: " + notes.join(", ") + ".");
+  }
+
+  if (els.exportKitBtn) els.exportKitBtn.addEventListener("click", exportGearKit);
+  if (els.importKitBtn && els.importKitInput) {
+    els.importKitBtn.addEventListener("click", () => {
+      if (!state.saveLoaded) { showToast("Load a .sav file first."); return; }
+      els.importKitInput.value = "";
+      els.importKitInput.click();
+    });
+    els.importKitInput.addEventListener("change", () => {
+      const f = els.importKitInput.files && els.importKitInput.files[0];
+      if (!f) return;
+      const reader = new FileReader();
+      reader.onload = () => {
+        try {
+          importGearKitObject(JSON.parse(String(reader.result || "{}")));
+        } catch (err) {
+          showToast("Failed to parse JSON file: " + err.message);
+        }
+      };
+      reader.readAsText(f);
+    });
+  }
+
+  function applyEngineOptionsToUi(opts) {
+    if (!opts) return;
+    if (els.optVsyncOff) els.optVsyncOff.checked = Boolean(opts.VsyncOff ?? opts.vsyncOff ?? true);
+    if (els.optAllowTearing) els.optAllowTearing.checked = Boolean(opts.AllowTearing ?? opts.allowTearing ?? true);
+    if (els.optMotionBlurOff) els.optMotionBlurOff.checked = Boolean(opts.MotionBlurOff ?? opts.motionBlurOff ?? true);
+    if (els.optFilmGrainOff) els.optFilmGrainOff.checked = Boolean(opts.FilmGrainOff ?? opts.filmGrainOff ?? true);
+    if (els.optChromaticOff) els.optChromaticOff.checked = Boolean(opts.ChromaticAberrationOff ?? opts.chromaticAberrationOff ?? true);
+    if (els.optPakCache) els.optPakCache.checked = Boolean(opts.EnablePakCache ?? opts.enablePakCache ?? true);
+    if (els.optAudioCushion) els.optAudioCushion.checked = Boolean(opts.AudioCushion ?? opts.audioCushion ?? false);
+    if (els.optPoolSizeMb) els.optPoolSizeMb.value = String(opts.PoolSizeMb ?? opts.poolSizeMb ?? 4096);
+    if (els.optIoCacheMb) els.optIoCacheMb.value = String(opts.IoCacheMb ?? opts.ioCacheMb ?? 128);
+    if (els.optSharpen) els.optSharpen.value = String(opts.Sharpen ?? opts.sharpen ?? 1.5);
+  }
+
+  function readEngineOptionsFromUi() {
+    return {
+      VsyncOff: Boolean(els.optVsyncOff && els.optVsyncOff.checked),
+      AllowTearing: Boolean(els.optAllowTearing && els.optAllowTearing.checked),
+      MotionBlurOff: Boolean(els.optMotionBlurOff && els.optMotionBlurOff.checked),
+      FilmGrainOff: Boolean(els.optFilmGrainOff && els.optFilmGrainOff.checked),
+      ChromaticAberrationOff: Boolean(els.optChromaticOff && els.optChromaticOff.checked),
+      EnablePakCache: Boolean(els.optPakCache && els.optPakCache.checked),
+      AudioCushion: Boolean(els.optAudioCushion && els.optAudioCushion.checked),
+      PoolSizeMb: Math.max(1536, Math.min(12288, parseInt(els.optPoolSizeMb?.value || "4096", 10) || 4096)),
+      IoCacheMb: Math.max(64, Math.min(512, parseInt(els.optIoCacheMb?.value || "128", 10) || 128)),
+      Sharpen: Math.max(0, Math.min(3, parseFloat(els.optSharpen?.value || "1.5") || 0))
+    };
+  }
+
+  function setEnginePreviewMode(mode) {
+    state.enginePreviewMode = mode;
+    const isCurrent = mode === "current";
+    if (els.engineTabGeneratedBtn) {
+      els.engineTabGeneratedBtn.classList.toggle("primary", !isCurrent);
+      els.engineTabGeneratedBtn.classList.toggle("ghost", isCurrent);
+    }
+    if (els.engineTabCurrentBtn) {
+      els.engineTabCurrentBtn.classList.toggle("primary", isCurrent);
+      els.engineTabCurrentBtn.classList.toggle("ghost", !isCurrent);
+    }
+    if (els.enginePreviewText) {
+      if (!isCurrent) {
+        els.enginePreviewText.readOnly = false;
+        els.enginePreviewText.value = state.engineGeneratedText || "";
+      } else {
+        els.enginePreviewText.readOnly = true;
+        els.enginePreviewText.value = state.engineCurrentDiskText || "; No existing Engine.ini found on disk yet.";
+      }
+    }
+  }
+
+  if (els.enginePreviewText) {
+    els.enginePreviewText.addEventListener("input", () => {
+      if (state.enginePreviewMode !== "current") {
+        state.engineGeneratedText = els.enginePreviewText.value;
+      }
+    });
+  }
+  if (els.engineTabGeneratedBtn) els.engineTabGeneratedBtn.addEventListener("click", () => setEnginePreviewMode("generated"));
+  if (els.engineTabCurrentBtn) els.engineTabCurrentBtn.addEventListener("click", () => setEnginePreviewMode("current"));
+  if (els.engineCopyBtn) els.engineCopyBtn.addEventListener("click", async () => {
+    const txt = els.enginePreviewText ? els.enginePreviewText.value : "";
+    if (!txt) return;
+    try { await navigator.clipboard.writeText(txt); showToast("Copied Engine.ini text to clipboard."); }
+    catch { showToast("Copy failed; select the text box and press Ctrl+C."); }
+  });
+
+  function renderEngineAudit(audit) {
+    if (!els.engineAuditPills || !els.engineAuditList) return;
+    if (!audit || !audit.Exists) {
+      els.engineAuditPills.innerHTML = `<span class="audit-pill ok">No Existing Engine.ini</span>`;
+      els.engineAuditList.innerHTML = `<div style="color:var(--muted); font-size:0.85rem;">No custom Engine.ini was found in your MW5 Config folder yet. Applying a tuned profile will create one cleanly.</div>`;
+      return;
+    }
+    const dead = Number(audit.DeadUe5Count || 0);
+    const traps = Number(audit.StutterTrapCount || 0);
+    const d3d12 = Number(audit.D3d12Count || 0);
+    const logOff = Boolean(audit.LoggingDisabled);
+    els.engineAuditPills.innerHTML = [
+      `<span class="audit-pill">Lines: ${Number(audit.LineCount || 0)}</span>`,
+      `<span class="audit-pill ${traps > 0 ? "bad" : "ok"}">Stutter Traps: ${traps}</span>`,
+      `<span class="audit-pill ${dead > 0 ? "warn" : "ok"}">Dead UE5 CVars: ${dead}</span>`,
+      `<span class="audit-pill ${d3d12 > 0 ? "warn" : "ok"}">D3D12 CVars: ${d3d12}</span>`,
+      `<span class="audit-pill ${logOff ? "warn" : "ok"}">Logging: ${logOff ? "Disabled" : "Normal"}</span>`
+    ].join("");
+
+    const findings = Array.isArray(audit.Findings) ? audit.Findings : [];
+    if (!findings.length) {
+      els.engineAuditList.innerHTML = `<div class="audit-item sev-info"><div class="audit-item-head"><span>Clean UE4.26 Engine.ini</span><span>OK</span></div><div>No dead UE5 CVars, stutter traps, or disabled logging lines were detected.</div></div>`;
+      return;
+    }
+    // Issue/bug is: backend emits Severity "error" while prior UI only checked "high", coloring critical traps as blue info.
+    // Solution is: map both "error" and "high" to sev-high and format summary rows with LineNumber 0 cleanly.
+    els.engineAuditList.innerHTML = findings.map(f => {
+      const sev = String(f.Severity || "info").toLowerCase();
+      const cls = (sev === "error" || sev === "high") ? "sev-high" : (sev === "warn" ? "sev-warn" : "sev-info");
+      const ln = Number(f.LineNumber || 0);
+      const loc = ln > 0 ? `Line ${ln} (${sev.toUpperCase()})` : `Summary (${sev.toUpperCase()})`;
+      return `<div class="audit-item ${cls}">
+        <div class="audit-item-head"><span>${escHtml(f.Category || "Finding")}</span><span>${escHtml(loc)}</span></div>
+        <div>${escHtml(f.Message || "")}</div>
+        ${f.LineText ? `<div class="audit-line">${escHtml(f.LineText)}</div>` : ""}
+      </div>`;
+    }).join("");
+  }
+
+  async function previewEngineIni() {
+    if (!IS_HOSTED) return;
+    try {
+      if (els.engineStatusMsg) els.engineStatusMsg.textContent = "Generating preview...";
+      const res = await fetch("/api/engine-ini/preview", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(readEngineOptionsFromUi())
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Preview failed");
+      state.engineGeneratedText = data.generatedText || "";
+      setEnginePreviewMode("generated");
+      if (els.engineStatusMsg) els.engineStatusMsg.textContent = "Preview ready (not written to disk yet)";
+    } catch (err) {
+      if (els.engineStatusMsg) els.engineStatusMsg.textContent = "Preview error: " + err.message;
+      showToast("Engine.ini preview error: " + err.message);
+    }
+  }
+
+  async function loadEngineIniStatus(preserveUserOptions = false) {
+    if (!IS_HOSTED) {
+      if (els.engineOfflineNote) els.engineOfflineNote.style.display = "block";
+      return;
+    }
+    try {
+      if (els.engineStatusMsg) els.engineStatusMsg.textContent = "Scanning hardware and auditing Engine.ini...";
+      const res = await fetch("/api/engine-ini/status");
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Status request failed");
+      state.engineIniLoaded = true;
+      state.engineRecommended = data.recommendedOptions || null;
+
+      const hw = data.hardware || {};
+      if (els.engineMw5RunningBanner) els.engineMw5RunningBanner.style.display = hw.Mw5Running ? "block" : "none";
+      if (els.hwCpuVal) els.hwCpuVal.textContent = hw.CpuName || "Unknown CPU";
+      if (els.hwCoresVal) els.hwCoresVal.textContent = `${hw.PhysicalCores || 0} Physical / ${hw.LogicalCores || 0} Logical`;
+      if (els.hwGpuVal) els.hwGpuVal.textContent = hw.GpuName || "Unknown GPU";
+      const vramGb = hw.GpuVramMb ? `${(hw.GpuVramMb / 1024).toFixed(1)} GB VRAM` : "Unknown VRAM";
+      const ramGb = hw.SystemRamMb ? `${Math.round(hw.SystemRamMb / 1024)} GB RAM` : "Unknown RAM";
+      if (els.hwMemVal) els.hwMemVal.textContent = `${vramGb} | ${ramGb}`;
+      if (els.hwModsVal) els.hwModsVal.textContent = String(hw.InstalledModCount || 0);
+      if (els.hwBackupVal) els.hwBackupVal.textContent = hw.BackupExists ? "Backup Saved (.bay9_backup)" : "No Backup Yet";
+      if (els.hwIniPathVal) els.hwIniPathVal.textContent = hw.EngineIniPath || "Unknown path";
+      if (els.engineRestoreBtn) els.engineRestoreBtn.disabled = !hw.BackupExists;
+
+      const audit = data.audit || null;
+      state.engineCurrentDiskText = (audit && audit.CurrentContent) ? audit.CurrentContent : "";
+      renderEngineAudit(audit);
+
+      // Issue/bug is: post-apply refresh reset user checkboxes and wiped manual preview edits.
+      // Solution is: preserve current user options and generated preview text when preserveUserOptions is true.
+      if (!preserveUserOptions) {
+        applyEngineOptionsToUi(data.recommendedOptions);
+        await previewEngineIni();
+      } else if (state.enginePreviewMode === "current") {
+        setEnginePreviewMode("current");
+      }
+    } catch (err) {
+      if (els.engineStatusMsg) els.engineStatusMsg.textContent = "Scan error: " + err.message;
+      showToast("Engine.ini scan failed: " + err.message);
+    }
+  }
+
+  async function applyEngineIni() {
+    if (!IS_HOSTED) return;
+    const content = state.engineGeneratedText || (els.enginePreviewText ? els.enginePreviewText.value : "");
+    if (!content.trim()) { showToast("Generate a preview first."); return; }
+    try {
+      if (els.engineStatusMsg) els.engineStatusMsg.textContent = "Writing Engine.ini...";
+      const res = await fetch("/api/engine-ini/apply", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ Content: content, Options: readEngineOptionsFromUi() })
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Apply failed");
+      const msg = data.backupCreated
+        ? "Applied Engine.ini and saved one-time backup (.bay9_backup)."
+        : "Applied Engine.ini (existing original .bay9_backup preserved).";
+      if (els.engineStatusMsg) els.engineStatusMsg.textContent = msg;
+      showToast(msg);
+      await loadEngineIniStatus(true);
+    } catch (err) {
+      if (els.engineStatusMsg) els.engineStatusMsg.textContent = "Apply error: " + err.message;
+      showToast("Failed to write Engine.ini: " + err.message);
+    }
+  }
+
+  async function restoreEngineIni() {
+    if (!IS_HOSTED) return;
+    try {
+      if (els.engineStatusMsg) els.engineStatusMsg.textContent = "Restoring original Engine.ini...";
+      const res = await fetch("/api/engine-ini/restore", { method: "POST" });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Restore failed");
+      if (els.engineStatusMsg) els.engineStatusMsg.textContent = "Original Engine.ini restored from backup.";
+      showToast("Restored original Engine.ini from .bay9_backup.");
+      await loadEngineIniStatus(true);
+    } catch (err) {
+      if (els.engineStatusMsg) els.engineStatusMsg.textContent = "Restore error: " + err.message;
+      showToast("Failed to restore Engine.ini: " + err.message);
+    }
+  }
+
+  if (els.engineRefreshBtn) els.engineRefreshBtn.addEventListener("click", () => loadEngineIniStatus(false));
+  if (els.engineResetOptsBtn) els.engineResetOptsBtn.addEventListener("click", () => {
+    if (state.engineRecommended) {
+      applyEngineOptionsToUi(state.engineRecommended);
+      previewEngineIni();
+    }
+  });
+  if (els.enginePreviewBtn) els.enginePreviewBtn.addEventListener("click", previewEngineIni);
+  if (els.engineApplyBtn) els.engineApplyBtn.addEventListener("click", applyEngineIni);
+  if (els.engineRestoreBtn) els.engineRestoreBtn.addEventListener("click", restoreEngineIni);
+  let enginePreviewTimer = null;
+  const scheduleEnginePreview = () => {
+    if (!state.engineIniLoaded) return;
+    if (enginePreviewTimer) clearTimeout(enginePreviewTimer);
+    enginePreviewTimer = setTimeout(() => { enginePreviewTimer = null; previewEngineIni(); }, 80);
+  };
+  [els.optVsyncOff, els.optAllowTearing, els.optMotionBlurOff, els.optFilmGrainOff, els.optChromaticOff, els.optPakCache, els.optAudioCushion, els.optPoolSizeMb, els.optIoCacheMb, els.optSharpen]
+    .filter(Boolean)
+    .forEach(el => el.addEventListener("change", scheduleEnginePreview));
+
+  // =========================================================
+  // v1.2.0 Fork: Live In-Game DLC Overlay Controller
+  // =========================================================
+  let ovState = null;
+
+  function renderOverlayCard(st) {
+    if (!st || !st.Settings) return;
+    ovState = st;
+    const s = st.Settings;
+    const badge = document.getElementById("ovStatusBadge");
+    const mw5Badge = document.getElementById("ovMw5Badge");
+    const toggleBtn = document.getElementById("ovToggleBtn");
+    const prevBtn = document.getElementById("ovPreviewBtn");
+    const cornerSel = document.getElementById("ovCornerSel");
+    const opRange = document.getElementById("ovOpacityRange");
+    const opVal = document.getElementById("ovOpacityVal");
+    const cycSel = document.getElementById("ovCycleKeySel");
+    const cpySel = document.getElementById("ovCopyKeySel");
+    const bufSel = document.getElementById("ovBufferSel");
+    const syncInfo = document.getElementById("ovSyncInfo");
+
+    // Issue/bug is: PascalCase overlay DisplayMode names (CompactStrip, TacticalNavigator, ExpandedBriefing) rendered without word spacing in the badge.
+    // Solution is: format DisplayMode with spaces between PascalCase words before rendering in the status badge.
+    const modeLabel = String(st.DisplayMode || "CompactStrip").replace(/([a-z])([A-Z])/g, "$1 $2").toUpperCase();
+    if (badge) {
+      badge.textContent = !s.Enabled ? "OFF" : (st.AttachedToMw5 ? `LIVE IN MW5 (${modeLabel})` : (s.PreviewWhenMw5Closed ? `PREVIEW (${modeLabel})` : "ARMED"));
+      badge.className = "standing-badge " + (!s.Enabled ? "standing-neu" : (st.OverlayVisible ? "standing-pos" : "standing-neu"));
+    }
+    if (mw5Badge) {
+      mw5Badge.textContent = st.Mw5Running ? "MW5: Running" : "MW5: Not Running";
+      mw5Badge.className = "standing-badge " + (st.Mw5Running ? "standing-pos" : "standing-neu");
+    }
+    if (toggleBtn) {
+      toggleBtn.textContent = s.Enabled ? "Disable Overlay" : "Enable Overlay";
+      toggleBtn.className = "mw-btn small " + (s.Enabled ? "danger" : "primary");
+    }
+    if (prevBtn) {
+      prevBtn.textContent = s.PreviewWhenMw5Closed ? "Stop Preview" : "Test Overlay Now";
+    }
+    if (cornerSel) cornerSel.value = s.Corner || "TopRight";
+    if (opRange) opRange.value = String(s.OpacityPercent || 90);
+    if (opVal) opVal.textContent = `${s.OpacityPercent || 90}%`;
+    if (cycSel) cycSel.value = s.CycleHotkey || "F9";
+    if (cpySel) cpySel.value = s.CopyHotkey || "F8";
+    if (bufSel) bufSel.value = String(s.TravelBufferDays || 60);
+    if (syncInfo) {
+      const saveTxt = st.LastSaveName ? `${st.LastSaveName} (${st.CurrentDate})` : "No campaign save detected yet";
+      const navParts = [];
+      if (st.StoryProgress) navParts.push(`Story ${st.StoryProgress}`);
+      if (st.ActiveTarget) navParts.push(`Target: ${st.ActiveTarget}`);
+      if (st.PrioritySummary) navParts.push(st.PrioritySummary);
+      const hkWarn = st.HotkeyWarning ? ` | Hotkey Warning: ${st.HotkeyWarning}` : "";
+      syncInfo.textContent = `Synced: ${saveTxt}${navParts.length ? " | " + navParts.join(" | ") : ""}${hkWarn}`;
+    }
+  }
+
+  async function refreshOverlayStatus() {
+    try {
+      const r = await fetch("/api/overlay/status");
+      if (!r.ok) return;
+      renderOverlayCard(await r.json());
+    } catch { }
+  }
+
+  async function pushOverlaySettings(patch) {
+    const cur = (ovState && ovState.Settings) ? { ...ovState.Settings } : {
+      Enabled: false, Corner: "TopRight", OpacityPercent: 90,
+      CycleHotkey: "F9", CopyHotkey: "F8", WarningDays: 365,
+      TravelBufferDays: 60, PreviewWhenMw5Closed: false
+    };
+    const next = { ...cur, ...patch };
+    try {
+      const r = await fetch("/api/overlay/settings", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(next)
+      });
+      if (!r.ok) return;
+      renderOverlayCard(await r.json());
+    } catch { }
+  }
+
+  function initOverlayControls() {
+    const toggleBtn = document.getElementById("ovToggleBtn");
+    const prevBtn = document.getElementById("ovPreviewBtn");
+    const cycleBtn = document.getElementById("ovCycleBtn");
+    const cornerSel = document.getElementById("ovCornerSel");
+    const opRange = document.getElementById("ovOpacityRange");
+    const cycSel = document.getElementById("ovCycleKeySel");
+    const cpySel = document.getElementById("ovCopyKeySel");
+    const bufSel = document.getElementById("ovBufferSel");
+
+    if (toggleBtn) toggleBtn.addEventListener("click", () => {
+      const en = !(ovState && ovState.Settings && ovState.Settings.Enabled);
+      pushOverlaySettings({ Enabled: en, PreviewWhenMw5Closed: en ? (ovState?.Settings?.PreviewWhenMw5Closed || false) : false });
+    });
+    if (prevBtn) prevBtn.addEventListener("click", () => {
+      const pv = !(ovState && ovState.Settings && ovState.Settings.PreviewWhenMw5Closed);
+      pushOverlaySettings({ Enabled: pv ? true : (ovState?.Settings?.Enabled || false), PreviewWhenMw5Closed: pv });
+    });
+    if (cycleBtn) cycleBtn.addEventListener("click", async () => {
+      try {
+        const r = await fetch("/api/overlay/cycle", { method: "POST" });
+        if (r.ok) renderOverlayCard(await r.json());
+      } catch { }
+    });
+    if (cornerSel) cornerSel.addEventListener("change", () => pushOverlaySettings({ Corner: cornerSel.value }));
+    // Issue/bug is: opacity label only updated on mouse release and 5-second overlay polling continued while the Bay9 window was hidden.
+    // Solution is: update the opacity readout live on input events and skip status polling whenever document.hidden is true.
+    if (opRange) {
+      opRange.addEventListener("input", () => {
+        const opVal = document.getElementById("ovOpacityVal");
+        if (opVal) opVal.textContent = `${opRange.value}%`;
+      });
+      opRange.addEventListener("change", () => pushOverlaySettings({ OpacityPercent: Number(opRange.value) }));
+    }
+    if (cycSel) cycSel.addEventListener("change", () => pushOverlaySettings({ CycleHotkey: cycSel.value }));
+    if (cpySel) cpySel.addEventListener("change", () => pushOverlaySettings({ CopyHotkey: cpySel.value }));
+    if (bufSel) bufSel.addEventListener("change", () => pushOverlaySettings({ TravelBufferDays: Number(bufSel.value) }));
+
+    refreshOverlayStatus();
+    setInterval(() => { if (!document.hidden) refreshOverlayStatus(); }, 5000);
+  }
+
+  initOverlayControls();
   init();
 })();
+
+  // Issue/bug is: CSS border-image with data URI SVGs did not reliably render 45-degree chamfered double-line frames across dynamically generated Bay9 panels in Edge/WebView2.
+  // Solution is: inject native DOM <svg class="bay9-tac-svg"> overlays synced via ResizeObserver and MutationObserver so every major panel, compact bar, sub-card, and stage node across all Bay9 tabs renders crisp 45-degree chamfered double-line frames and beveled accent corner caps.
+  function initBay9TacticalFrames() {
+    const SVG_NS = "http://www.w3.org/2000/svg";
+    const MAJOR_SEL = ".hud-card, .overlay-card, .quest-briefing-panel, .dlc-flowchart, .drawer, .settings-popover, .progress-box, .dlc-card";
+    const BAR_SEL = ".raw-telemetry-box, .rep-hero-bar, .phase-note, .lock-banner, .dlc-early-banner, .missing-box, .delta-banner, .backup-toolbar, .cbills-panel";
+    const SUB_SEL = ".side-card, .bay-card, .pilot-card, .cantina-card, .hw-tile, .flow-node, .engine-preview-box, .mp-node";
+    const ALL_SEL = `${MAJOR_SEL}, ${BAR_SEL}, ${SUB_SEL}`;
+
+    function getKind(el) {
+      if (el.matches(MAJOR_SEL)) return "major";
+      if (el.matches(BAR_SEL)) return "bar";
+      return "sub";
+    }
+
+    function buildSvgMarkup(el, kind) {
+      const w = Math.round(el.clientWidth || el.getBoundingClientRect().width);
+      const h = Math.round(el.clientHeight || el.getBoundingClientRect().height);
+      if (w < 24 || h < 18) return "";
+
+      const isDone = el.classList.contains("st-done");
+      const isUpNext = el.classList.contains("st-upnext") || el.classList.contains("active");
+      const accent = isDone ? "var(--ok)" : "var(--accent)";
+      const capOp = (kind === "sub" && !isDone && !isUpNext) ? "0.78" : "1";
+
+      if (kind === "bar") {
+        const c = Math.min(8, Math.max(5, Math.floor(h * 0.20)));
+        const arm = Math.min(14, Math.max(8, Math.floor(w * 0.03)));
+        const x1 = 1.2, y1 = 1.2, x2 = w - 1.2, y2 = h - 1.2;
+        const outer = `${x1 + c},${y1} ${x2 - c},${y1} ${x2},${y1 + c} ${x2},${y2 - c} ${x2 - c},${y2} ${x1 + c},${y2} ${x1},${y2 - c} ${x1},${y1 + c}`;
+        const caps = `M ${x1 + arm},${y1} L ${x1 + c},${y1} L ${x1},${y1 + c} L ${x1},${y2 - c} L ${x1 + c},${y2} L ${x1 + arm},${y2} `
+          + `M ${x2 - arm},${y1} L ${x2 - c},${y1} L ${x2},${y1 + c} L ${x2},${y2 - c} L ${x2 - c},${y2} L ${x2 - arm},${y2}`;
+        return `<polygon points="${outer}" fill="none" stroke="#3c4f66" stroke-width="1.25"/>`
+          + `<path d="${caps}" fill="none" stroke="${accent}" stroke-opacity="0.28" stroke-width="4.2" stroke-linejoin="miter"/>`
+          + `<path d="${caps}" fill="none" stroke="${accent}" stroke-width="2.1" stroke-linecap="square" stroke-linejoin="miter"/>`;
+      }
+
+      if (kind === "major") {
+        const c = Math.min(10, Math.max(7, Math.floor(Math.min(w, h) * 0.08)));
+        const armX = Math.min(30, Math.max(20, Math.floor(w * 0.055)));
+        const armY = Math.min(28, Math.max(18, Math.floor(h * 0.14)));
+        const x1 = 1.5, y1 = 1.5, x2 = w - 1.5, y2 = h - 1.5;
+        const inset = 6.5;
+        const ic = Math.max(5, c - 2);
+        const ix1 = x1 + inset, iy1 = y1 + inset, ix2 = x2 - inset, iy2 = y2 - inset;
+
+        // 1. Continuous recessed inner chamfered steel frame offset inward by ~6.5px following all 4 chamfered corners
+        const inner = (ix2 > ix1 + 24 && iy2 > iy1 + 24)
+          ? `<polygon points="${ix1 + ic},${iy1} ${ix2 - ic},${iy1} ${ix2},${iy1 + ic} ${ix2},${iy2 - ic} ${ix2 - ic},${iy2} ${ix1 + ic},${iy2} ${ix1},${iy2 - ic} ${ix1},${iy1 + ic}" fill="none" stroke="#36485d" stroke-width="1.15"/>`
+          : "";
+
+        // 2. Main outer recessed horizontal & vertical steel rails (with gaps around amber caps and bevel steps)
+        const parts = [];
+        const tickCount = 4;
+        const tickGap = 4;
+        const tickW = 6;
+        const tickStep = 10;
+        const tickSlant = 4;
+        const tabStart = armX + tickGap + tickCount * tickStep + 4;
+        const tabW = 30;
+        const railStart = tabStart + tabW + 5;
+
+        if (w > railStart * 2 + 24) {
+          // Top & bottom filled slanted grey parallelogram zebra ticks (4 per corner, offset with dark gap from amber cap)
+          for (let k = 0; k < tickCount; k++) {
+            const tx = x1 + armX + tickGap + k * tickStep;
+            const rtx = x2 - armX - tickGap - k * tickStep;
+            // Top-left (slanted /) and Top-right (slanted \)
+            parts.push(`<polygon points="${tx + tickSlant},${y1} ${tx + tickSlant + tickW},${y1} ${tx + tickW},${iy1 - 1.5} ${tx},${iy1 - 1.5}" fill="#324152"/>`);
+            parts.push(`<polygon points="${rtx - tickSlant - tickW},${y1} ${rtx - tickSlant},${y1} ${rtx},${iy1 - 1.5} ${rtx - tickW},${iy1 - 1.5}" fill="#324152"/>`);
+            // Bottom-left (slanted \) and Bottom-right (slanted /)
+            parts.push(`<polygon points="${tx},${iy2 + 1.5} ${tx + tickW},${iy2 + 1.5} ${tx + tickSlant + tickW},${y2} ${tx + tickSlant},${y2}" fill="#324152"/>`);
+            parts.push(`<polygon points="${rtx - tickW},${iy2 + 1.5} ${rtx},${iy2 + 1.5} ${rtx - tickSlant},${y2} ${rtx - tickSlant - tickW},${y2}" fill="#324152"/>`);
+          }
+          // Filled grey trapezoidal bevel tabs right after the zebra ticks (top & bottom, left & right)
+          const t1 = x1 + tabStart, t2 = t1 + tabW;
+          const rt2 = x2 - tabStart, rt1 = rt2 - tabW;
+          parts.push(`<polygon points="${t1},${iy1 - 1.5} ${t1 + 5},${y1} ${t2},${y1} ${t2 + 5},${iy1 - 1.5}" fill="#2b3847" stroke="#45586e" stroke-width="1"/>`);
+          parts.push(`<polygon points="${rt1 - 5},${iy1 - 1.5} ${rt1},${y1} ${rt2 - 5},${y1} ${rt2},${iy1 - 1.5}" fill="#2b3847" stroke="#45586e" stroke-width="1"/>`);
+          parts.push(`<polygon points="${t1},${iy2 + 1.5} ${t1 + 5},${y2} ${t2},${y2} ${t2 + 5},${iy2 + 1.5}" fill="#2b3847" stroke="#45586e" stroke-width="1"/>`);
+          parts.push(`<polygon points="${rt1 - 5},${iy2 + 1.5} ${rt1},${y2} ${rt2 - 5},${y2} ${rt2},${iy2 + 1.5}" fill="#2b3847" stroke="#45586e" stroke-width="1"/>`);
+          // Connecting center horizontal outer rails between left & right trapezoidal tabs
+          parts.push(`<path d="M ${t2 + 5},${y1 + 2} L ${rt1 - 5},${y1 + 2} M ${t2 + 5},${y2 - 2} L ${rt1 - 5},${y2 - 2}" fill="none" stroke="#42556b" stroke-width="1.2"/>`);
+        } else {
+          parts.push(`<path d="M ${x1 + armX + 4},${y1 + 1} L ${x2 - armX - 4},${y1 + 1} M ${x1 + armX + 4},${y2 - 1} L ${x2 - armX - 4},${y2 - 1}" fill="none" stroke="#42556b" stroke-width="1.2"/>`);
+        }
+
+        // 3. Left & right vertical gapped grey bevel dashes stepping inward to the side rail
+        const sideGap = 4;
+        const sideDash = 11;
+        const sideRailY = armY + sideGap + sideDash + sideGap;
+        if (h > sideRailY * 2 + 16) {
+          // Left vertical grey bevel bars (top & bottom) + recessed main left rail
+          parts.push(`<polygon points="${x1},${y1 + armY + sideGap} ${x1 + 2.8},${y1 + armY + sideGap} ${x1 + 2.8},${y1 + armY + sideGap + sideDash} ${x1},${y1 + armY + sideGap + sideDash - 2}" fill="#3a4c61"/>`);
+          parts.push(`<polygon points="${x1},${y2 - armY - sideGap - sideDash + 2} ${x1 + 2.8},${y2 - armY - sideGap - sideDash} ${x1 + 2.8},${y2 - armY - sideGap} ${x1},${y2 - armY - sideGap}" fill="#3a4c61"/>`);
+          parts.push(`<path d="M ${x1},${y1 + sideRailY} L ${x1 + 3},${y1 + sideRailY + 3} L ${x1 + 3},${y2 - sideRailY - 3} L ${x1},${y2 - sideRailY}" fill="none" stroke="#42556b" stroke-width="1.2"/>`);
+          // Right vertical grey bevel bars (top & bottom) + recessed main right rail
+          parts.push(`<polygon points="${x2 - 2.8},${y1 + armY + sideGap} ${x2},${y1 + armY + sideGap} ${x2},${y1 + armY + sideGap + sideDash - 2} ${x2 - 2.8},${y1 + armY + sideGap + sideDash}" fill="#3a4c61"/>`);
+          parts.push(`<polygon points="${x2 - 2.8},${y2 - armY - sideGap - sideDash} ${x2},${y2 - armY - sideGap - sideDash + 2} ${x2},${y2 - armY - sideGap} ${x2 - 2.8},${y2 - armY - sideGap}" fill="#3a4c61"/>`);
+          parts.push(`<path d="M ${x2},${y1 + sideRailY} L ${x2 - 3},${y1 + sideRailY + 3} L ${x2 - 3},${y2 - sideRailY - 3} L ${x2},${y2 - sideRailY}" fill="none" stroke="#42556b" stroke-width="1.2"/>`);
+        } else if (h > armY * 2 + 12) {
+          parts.push(`<path d="M ${x1 + 2},${y1 + armY + 4} L ${x1 + 2},${y2 - armY - 4} M ${x2 - 2},${y1 + armY + 4} L ${x2 - 2},${y2 - armY - 4}" fill="none" stroke="#42556b" stroke-width="1.2"/>`);
+        }
+
+        // 4. Sleek 45-degree beveled amber corner caps with subtle glow
+        const caps = `M ${x1},${y1 + armY} L ${x1},${y1 + c} L ${x1 + c},${y1} L ${x1 + armX},${y1} `
+          + `M ${x2 - armX},${y1} L ${x2 - c},${y1} L ${x2},${y1 + c} L ${x2},${y1 + armY} `
+          + `M ${x1},${y2 - armY} L ${x1},${y2 - c} L ${x1 + c},${y2} L ${x1 + armX},${y2} `
+          + `M ${x2 - armX},${y2} L ${x2 - c},${y2} L ${x2},${y2 - c} L ${x2},${y2 - armY}`;
+
+        return inner + parts.join("")
+          + `<path d="${caps}" fill="none" stroke="${accent}" stroke-opacity="0.30" stroke-width="4.6" stroke-linejoin="miter"/>`
+          + `<path d="${caps}" fill="none" stroke="${accent}" stroke-width="2.2" stroke-linecap="square" stroke-linejoin="miter"/>`;
+      }
+
+      // Secondary chamfered cards and flowchart stage nodes (matching zebra ticks + gapped rails + offset inner chamfer)
+      const c = Math.min(8, Math.max(5, Math.floor(Math.min(w, h) * 0.11)));
+      const arm = Math.min(18, Math.max(10, Math.floor(Math.min(w, h) * 0.20)));
+      const x1 = 1.2, y1 = 1.2, x2 = w - 1.2, y2 = h - 1.2;
+      const gap = 4;
+      const ix1 = x1 + 4.5, iy1 = y1 + 4.5, ix2 = x2 - 4.5, iy2 = y2 - 4.5, ic = Math.max(3, c - 2);
+      const inner = (ix2 > ix1 + 18 && iy2 > iy1 + 18)
+        ? `<polygon points="${ix1 + ic},${iy1} ${ix2 - ic},${iy1} ${ix2},${iy1 + ic} ${ix2},${iy2 - ic} ${ix2 - ic},${iy2} ${ix1 + ic},${iy2} ${ix1},${iy2 - ic} ${ix1},${iy1 + ic}" fill="none" stroke="#28374a" stroke-width="0.95"/>`
+        : "";
+      const railColor = isDone ? "rgba(52,211,153,0.55)" : (isUpNext ? accent : "#435870");
+      const subParts = [];
+      if (w > arm * 2 + 44) {
+        for (let k = 0; k < 2; k++) {
+          const tx = x1 + arm + 3 + k * 8;
+          const rtx = x2 - arm - 3 - k * 8;
+          subParts.push(`<polygon points="${tx + 3},${y1} ${tx + 7},${y1} ${tx + 4},${iy1 - 0.8} ${tx},${iy1 - 0.8}" fill="#324152"/>`);
+          subParts.push(`<polygon points="${rtx - 7},${y1} ${rtx - 3},${y1} ${rtx},${iy1 - 0.8} ${rtx - 4},${iy1 - 0.8}" fill="#324152"/>`);
+          subParts.push(`<polygon points="${tx},${iy2 + 0.8} ${tx + 4},${iy2 + 0.8} ${tx + 7},${y2} ${tx + 3},${y2}" fill="#324152"/>`);
+          subParts.push(`<polygon points="${rtx - 4},${iy2 + 0.8} ${rtx},${iy2 + 0.8} ${rtx - 3},${y2} ${rtx - 7},${y2}" fill="#324152"/>`);
+        }
+        subParts.push(`<path d="M ${x1 + arm + 22},${y1 + 1} L ${x2 - arm - 22},${y1 + 1} M ${x1 + arm + 22},${y2 - 1} L ${x2 - arm - 22},${y2 - 1}" fill="none" stroke="${railColor}" stroke-width="${isUpNext ? "1.3" : "1.1"}"/>`);
+      } else if (w > arm * 2 + gap * 2 + 6) {
+        subParts.push(`<path d="M ${x1 + arm + gap},${y1 + 1} L ${x2 - arm - gap},${y1 + 1} M ${x1 + arm + gap},${y2 - 1} L ${x2 - arm - gap},${y2 - 1}" fill="none" stroke="${railColor}" stroke-width="1.1"/>`);
+      }
+      if (h > arm * 2 + gap * 2 + 6) {
+        subParts.push(`<path d="M ${x1 + 1},${y1 + arm + gap} L ${x1 + 1},${y2 - arm - gap} M ${x2 - 1},${y1 + arm + gap} L ${x2 - 1},${y2 - arm - gap}" fill="none" stroke="${railColor}" stroke-width="${isUpNext ? "1.3" : "1.1"}"/>`);
+      }
+      const caps = `M ${x1},${y1 + arm} L ${x1},${y1 + c} L ${x1 + c},${y1} L ${x1 + arm},${y1} `
+        + `M ${x2 - arm},${y1} L ${x2 - c},${y1} L ${x2},${y1 + c} L ${x2},${y1 + arm} `
+        + `M ${x1},${y2 - arm} L ${x1},${y2 - c} L ${x1 + c},${y2} L ${x1 + arm},${y2} `
+        + `M ${x2 - arm},${y2} L ${x2 - c},${y2} L ${x2},${y2 - c} L ${x2},${y2 - arm}`;
+      const glow = (isUpNext || isDone)
+        ? `<path d="${caps}" fill="none" stroke="${accent}" stroke-opacity="0.30" stroke-width="4.0" stroke-linejoin="miter"/>`
+        : "";
+      return inner + subParts.join("") + glow
+        + `<path d="${caps}" fill="none" stroke="${accent}" stroke-opacity="${capOp}" stroke-width="${isUpNext ? "2.1" : "1.8"}" stroke-linecap="square" stroke-linejoin="miter"/>`;
+    }
+
+    function updateFrame(el) {
+      const kind = getKind(el);
+      let svg = Array.from(el.children).find(ch => ch.classList && ch.classList.contains("bay9-tac-svg"));
+      if (!svg) {
+        svg = document.createElementNS(SVG_NS, "svg");
+        svg.setAttribute("class", "bay9-tac-svg");
+        svg.setAttribute("preserveAspectRatio", "none");
+        svg.setAttribute("aria-hidden", "true");
+        el.appendChild(svg);
+      }
+      // Issue/bug is: default SVG preserveAspectRatio (xMidYMid meet) centered narrower viewBoxes inside stretched flex banners, shifting amber C-caps right onto the text.
+      // Solution is: force preserveAspectRatio="none" and size from live clientWidth/clientHeight so every tactical frame stays locked 1:1 to its container edges.
+      const w = Math.round(el.clientWidth || el.getBoundingClientRect().width);
+      const h = Math.round(el.clientHeight || el.getBoundingClientRect().height);
+      const key = `${kind}:${w}x${h}:${el.classList.contains("st-done") ? 1 : 0}:${el.classList.contains("st-upnext") || el.classList.contains("active") ? 1 : 0}`;
+      if (svg.dataset.tacKey === key) return;
+      svg.dataset.tacKey = key;
+      if (w < 24 || h < 18) { svg.innerHTML = ""; return; }
+      svg.setAttribute("viewBox", `0 0 ${w} ${h}`);
+      svg.innerHTML = buildSvgMarkup(el, kind);
+    }
+
+    const ro = new ResizeObserver(entries => {
+      for (const entry of entries) updateFrame(entry.target);
+    });
+
+    function attachElement(el) {
+      if (!el || el.nodeType !== 1 || !el.matches(ALL_SEL)) return;
+      if (!el.dataset.tacBound) {
+        el.dataset.tacBound = "1";
+        el.classList.add("bay9-tac-host", "bay9-tac-" + getKind(el));
+        ro.observe(el);
+        if (el.tagName === "DETAILS") {
+          el.addEventListener("toggle", () => requestAnimationFrame(() => updateFrame(el)));
+        }
+      }
+      updateFrame(el);
+    }
+
+    function scanTree(root) {
+      if (!root || root.nodeType !== 1) return;
+      if (root.matches && root.matches(ALL_SEL)) attachElement(root);
+      const nodes = root.querySelectorAll ? root.querySelectorAll(ALL_SEL) : [];
+      for (let i = 0; i < nodes.length; i++) attachElement(nodes[i]);
+    }
+
+    scanTree(document.body);
+    let scanQueued = false;
+    const mo = new MutationObserver(() => {
+      if (scanQueued) return;
+      scanQueued = true;
+      requestAnimationFrame(() => {
+        scanQueued = false;
+        scanTree(document.body);
+      });
+    });
+    mo.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["class", "style", "open"] });
+    window.addEventListener("resize", () => requestAnimationFrame(() => scanTree(document.body)));
+  }
+  initBay9TacticalFrames();
 </script>
 </body>
 </html>
