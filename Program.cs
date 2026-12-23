@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Reflection;
+using System.Runtime.InteropServices;
 using System.Net;
 using System.Text;
 using System.Text.RegularExpressions;
@@ -119,6 +120,9 @@ internal sealed class DlcPathwayDto
     public string Countdown { get; set; } = "";
     public string Urgency { get; set; } = "Normal"; // Normal, Approaching, Urgent
     public string Summary { get; set; } = "";
+    public int? DaysToTrigger { get; set; }
+    public int? DaysToDeadline { get; set; }
+    public bool HasExpiry { get; set; }
 }
 
 internal sealed class SaveCampaignProgressDto
@@ -127,6 +131,8 @@ internal sealed class SaveCampaignProgressDto
     public string StartDateDisplay { get; set; } = "Unknown";
     public int CurrentYear { get; set; } = 3015;
     public int DaysElapsed { get; set; }
+    public string CurrentSystemName { get; set; } = "";
+    public string CurrentRegion { get; set; } = "";
     public string TrackedObjective { get; set; } = "";
     public List<string> ActiveObjectives { get; set; } = new();
     public List<string> HistoryEvents { get; set; } = new();
@@ -137,6 +143,7 @@ internal sealed class SaveLoadResponse
 {
     public string SavePath { get; set; } = "";
     public string FileName { get; set; } = "";
+    public string DisplayName { get; set; } = "";
     public long Cbills { get; set; }
     public int Reputation { get; set; }
     public bool HasReputation { get; set; }
@@ -155,6 +162,7 @@ internal sealed class SaveLoadResponse
 internal sealed class SaveWriteRequest
 {
     public string SavePath { get; set; } = "";
+    public bool SkipBackup { get; set; } = false;
     public long Cbills { get; set; }
     public int? Reputation { get; set; }
     public List<SaveItemDto> Weapons { get; set; } = new();
@@ -244,6 +252,50 @@ internal static class Mw5SaveService
     private static readonly object SessionBackupLock = new();
     private static readonly HashSet<string> SessionBackedUpSaves = new(StringComparer.OrdinalIgnoreCase);
 
+    private static string ResolveSaveDisplayName(string savePath)
+    {
+        // Issue/bug is: Save Editor header displayed the raw hexadecimal .sav filename instead of the in-game campaign and save name.
+        // Solution is: look up sibling Campaign.json to resolve the friendly company and save name, falling back to the filename.
+        string fileName = Path.GetFileName(savePath);
+        string stem = Path.GetFileNameWithoutExtension(savePath);
+        try
+        {
+            string? dir = Path.GetDirectoryName(savePath);
+            if (!string.IsNullOrWhiteSpace(dir))
+            {
+                string cj = Path.Combine(dir, "Campaign.json");
+                if (File.Exists(cj))
+                {
+                    var jobj = JObject.Parse(File.ReadAllText(cj, Encoding.UTF8));
+                    string company = (jobj["Name"]?.Value<string>() ?? "").Trim();
+                    string saveName = "";
+                    if (jobj["Saves"] is JArray arr)
+                    {
+                        foreach (var tok in arr)
+                        {
+                            if (tok is not JObject so) continue;
+                            string sfn = (so["SaveFileName"]?.Value<string>() ?? "").Trim();
+                            if (sfn.Equals(stem, StringComparison.OrdinalIgnoreCase)
+                                || sfn.Equals(fileName, StringComparison.OrdinalIgnoreCase))
+                            {
+                                saveName = (so["Name"]?.Value<string>() ?? "").Trim();
+                                break;
+                            }
+                        }
+                    }
+                    if (!string.IsNullOrWhiteSpace(company) && !string.IsNullOrWhiteSpace(saveName))
+                        return $"{company} | {saveName}";
+                    if (!string.IsNullOrWhiteSpace(saveName))
+                        return saveName;
+                    if (!string.IsNullOrWhiteSpace(company))
+                        return $"{company} | {fileName}";
+                }
+            }
+        }
+        catch { }
+        return fileName;
+    }
+
     public static SaveLoadResponse LoadSave(string savePath)
     {
         if (string.IsNullOrWhiteSpace(savePath) || !File.Exists(savePath))
@@ -263,6 +315,7 @@ internal static class Mw5SaveService
         {
             SavePath = savePath,
             FileName = Path.GetFileName(savePath),
+            DisplayName = ResolveSaveDisplayName(savePath),
             Cbills = layout.Cbills,
             HasReputation = hasRep,
             Reputation = reputation,
@@ -275,7 +328,34 @@ internal static class Mw5SaveService
             CantinasLocked = cantinasLocked,
             UnlockedMechTraits = unlockedTraits,
             Mw5Running = IsMw5Running(),
-            CampaignProgress = ParseCampaignProgress(data, cantinasLocked)
+            CampaignProgress = ParseCampaignProgress(data, cantinasLocked, savePath)
+        };
+    }
+
+    public static OverlaySnapshotDto ReadOverlaySnapshot(string savePath)
+    {
+        if (string.IsNullOrWhiteSpace(savePath) || !File.Exists(savePath))
+        {
+            throw new FileNotFoundException("Save file not found.", savePath);
+        }
+        byte[] data;
+        using (var fs = new FileStream(savePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+        using (var ms = new MemoryStream())
+        {
+            fs.CopyTo(ms);
+            data = ms.ToArray();
+        }
+        var (hasRep, reputation, _) = ParseMercCompany(data);
+        var (cantinasLocked, _) = ParseCantinaState(data);
+        var progress = ParseCampaignProgress(data, cantinasLocked, savePath);
+        return new OverlaySnapshotDto
+        {
+            SavePath = savePath,
+            DisplayName = ResolveSaveDisplayName(savePath),
+            HasReputation = hasRep,
+            Reputation = reputation,
+            CampaignProgress = progress,
+            SyncedAtUtc = DateTime.UtcNow.ToString("yyyy-MM-dd HH:mm:ss 'UTC'")
         };
     }
 
@@ -331,8 +411,11 @@ internal static class Mw5SaveService
         // Issue/bug is: already-outfitted Bay9-added mechs in YAML saves were missing YAML_VANILLA_COUNTERWEIGHT_SLOT / YAML_VANILLA_UAVCOMPONENT in CenterTorso and broke on mission spawn.
         // Solution is: repair any owned mech missing that hidden CenterTorso slot when saving a YAML save.
         output = RepairYamlCounterweightOnOwnedMechs(output);
+        // Issue/bug is: earlier repair passes using seCount left duplicate SlotIds inside CenterTorso on outfitted mechs.
+        // Solution is: deduplicate any repeated SlotId values inside each mech's CenterTorso in place (4-byte int patch, zero byte shifts).
+        RepairDuplicateCenterTorsoSlotIds(output);
 
-        string backupPath = CreateBackupAndWriteAtomically(req.SavePath, output);
+        string backupPath = CreateBackupAndWriteAtomically(req.SavePath, output, skipBackup: req.SkipBackup);
 
         return (backupPath, weaponsClean.Count, equipClean.Count, req.Cbills, factionsUpdated);
     }
@@ -1278,6 +1361,76 @@ internal static class Mw5SaveService
         return Concat(PropInt32("SlotId", slotId), stId, eqData, FStr("None"));
     }
 
+    private static void RepairDuplicateCenterTorsoSlotIds(byte[] data)
+    {
+        int ss = IndexOfAscii(data, "/Script/MechWarrior.MWSaveStateModel\0", 0);
+        if (ss < 0) return;
+        int mlw = IndexOfAscii(data, "MechLoadoutWrappers\0", ss);
+        if (mlw < 0) return;
+        int mp = mlw + "MechLoadoutWrappers\0".Length;
+        if (ReadFString(data, ref mp) != "ArrayProperty" || mp + 8 >= data.Length) return;
+        mp += 8;
+        _ = ReadFString(data, ref mp);
+        mp += 1;
+        int count = BitConverter.ToInt32(data, mp);
+        mp += 4;
+        _ = ReadFString(data, ref mp);
+        _ = ReadFString(data, ref mp);
+        mp += 8;
+        _ = ReadFString(data, ref mp);
+        mp += 17;
+
+        int cur = mp;
+        for (int i = 0; i < count && i < 512 && cur < data.Length; i++)
+        {
+            int bd = IndexOfAscii(data, "ByteData\0", cur);
+            if (bd < 0) break;
+            int q = bd + "ByteData\0".Length;
+            if (ReadFString(data, ref q) != "ArrayProperty" || q + 8 >= data.Length) break;
+            q += 8;
+            _ = ReadFString(data, ref q);
+            q += 1;
+            int blen = BitConverter.ToInt32(data, q);
+            q += 4;
+            int blobStart = q;
+            int blobEnd = blobStart + blen;
+            if (blen <= 0 || blobEnd > data.Length) break;
+            cur = blobEnd;
+
+            int mltPos = IndexOfAscii(data, "MarketLoadout", blobStart);
+            if (mltPos >= blobStart && mltPos < blobEnd) continue;
+
+            int ctPos = IndexOfAscii(data, "EMechParts::CenterTorso\0", blobStart);
+            if (ctPos < blobStart || ctPos >= blobEnd) continue;
+            int nextPart = IndexOfAscii(data, "EMechParts::", ctPos + 25);
+            int ctEnd = (nextPart > ctPos && nextPart < blobEnd) ? nextPart : blobEnd;
+
+            var seen = new HashSet<int>();
+            var dupOffsets = new List<int>();
+            int maxSid = -1;
+            int scan = ctPos;
+            while (scan < ctEnd)
+            {
+                int sidPos = IndexOfAscii(data, "SlotId\0", scan);
+                if (sidPos < 0 || sidPos >= ctEnd) break;
+                int ipPos = IndexOfAscii(data, "IntProperty\0", sidPos);
+                if (ipPos >= sidPos && ipPos < Math.Min(ctEnd, sidPos + 40) && ipPos + 25 <= ctEnd)
+                {
+                    int valOff = ipPos + "IntProperty\0".Length + 9;
+                    int val = BitConverter.ToInt32(data, valOff);
+                    if (val > maxSid) maxSid = val;
+                    if (!seen.Add(val)) dupOffsets.Add(valOff);
+                }
+                scan = sidPos + 7;
+            }
+            foreach (int off in dupOffsets)
+            {
+                maxSid++;
+                WriteUInt32(data, off, unchecked((uint)maxSid));
+            }
+        }
+    }
+
     private static byte[] RepairYamlCounterweightOnOwnedMechs(byte[] orig)
     {
         if (IndexOfAscii(orig, "YAML_VANILLA_COUNTERWEIGHT_SLOT\0", 0) < 0) return orig;
@@ -1456,7 +1609,23 @@ internal static class Mw5SaveService
                 int insertAt = sp + (int)oldSeInner;
                 if (insertAt > mpeEnd) continue;
 
-                byte[] slotElem = BuildYamlCounterweightSlotElement(seCount);
+                // Issue/bug is: using seCount as SlotId collided with sparse existing CenterTorso SlotIds.
+                // Solution is: scan all existing SlotId values in CenterTorso and assign maxSlotId + 1.
+                int maxSid = -1;
+                int scanP = sp;
+                while (scanP < insertAt)
+                {
+                    int sidPos = IndexOfAscii(orig, "SlotId\0", scanP);
+                    if (sidPos < 0 || sidPos >= insertAt) break;
+                    int ipPos = IndexOfAscii(orig, "IntProperty\0", sidPos);
+                    if (ipPos >= sidPos && ipPos < Math.Min(insertAt, sidPos + 40) && ipPos + 25 <= insertAt)
+                    {
+                        int v = BitConverter.ToInt32(orig, ipPos + "IntProperty\0".Length + 9);
+                        if (v > maxSid) maxSid = v;
+                    }
+                    scanP = sidPos + 7;
+                }
+                byte[] slotElem = BuildYamlCounterweightSlotElement(maxSid + 1);
                 long delta = slotElem.LongLength;
                 byte[] res = new byte[orig.LongLength + delta];
                 Buffer.BlockCopy(orig, 0, res, 0, insertAt);
@@ -1958,22 +2127,48 @@ internal static class Mw5SaveService
     private static byte[] PropFloat(string name, float val) => Concat(FStr(name), FStr("FloatProperty"), BitConverter.GetBytes((ulong)4), new byte[] { 0 }, BitConverter.GetBytes(val));
     private static byte[] PropObject(string name, string objPath) { byte[] v = FStr(objPath); return Concat(FStr(name), FStr("ObjectProperty"), BitConverter.GetBytes((ulong)v.Length), new byte[] { 0 }, v); }
 
+    private static (int Start, int End, int MaxCount) GetPilotRosterBounds(byte[] data)
+    {
+        // Issue/bug is: when PilotsForHire is absent, scanning to MWToiModel walked past PilotRoster into TrainingComplete (Pilot Academy) records and showed unnamed 6/6 pilots.
+        // Solution is: parse the exact GVAS ArrayProperty byte size and element count of PilotRoster so only hired roster pilots are ever read or patched.
+        int rmStart = IndexOfAscii(data, "/Script/MechWarrior.MWRosterModel\0", 0);
+        if (rmStart < 0) return (-1, -1, 0);
+        int rosterStart = IndexOfAscii(data, "PilotRoster\0", rmStart);
+        if (rosterStart > rmStart)
+        {
+            int p = rosterStart + "PilotRoster\0".Length;
+            string pType = ReadFString(data, ref p);
+            if (pType == "ArrayProperty" && p + 8 < data.Length)
+            {
+                ulong arrSize = BitConverter.ToUInt64(data, p); p += 8;
+                _ = ReadFString(data, ref p); // StructProperty
+                p += 1; // null separator
+                if (p + 4 <= data.Length && arrSize > 0 && arrSize < 4_000_000)
+                {
+                    int elemCount = (int)BitConverter.ToUInt32(data, p);
+                    int arrEnd = (int)Math.Min((long)data.Length, p + (long)arrSize);
+                    return (p, arrEnd, Math.Clamp(elemCount, 0, 128));
+                }
+            }
+            rmStart = rosterStart;
+        }
+        int rmEnd = IndexOfAscii(data, "TrainingComplete\0", rmStart);
+        int pfh = IndexOfAscii(data, "PilotsForHire\0", rmStart);
+        if (pfh > rmStart && (rmEnd < rmStart || pfh < rmEnd)) rmEnd = pfh;
+        if (rmEnd < rmStart) rmEnd = IndexOfAscii(data, "/Script/MechWarrior.MWToiModel\0", rmStart);
+        if (rmEnd < rmStart) rmEnd = Math.Min(data.Length, rmStart + 128000);
+        return (rmStart, rmEnd, 128);
+    }
+
     private static List<SavePilotDto> ParsePilots(byte[] data)
     {
         var pilots = new List<SavePilotDto>();
-        int rmStart = IndexOfAscii(data, "/Script/MechWarrior.MWRosterModel\0", 0);
-        if (rmStart < 0) return pilots;
-        int rosterStart = IndexOfAscii(data, "PilotRoster\0", rmStart);
-        if (rosterStart > rmStart) rmStart = rosterStart;
-        // Issue/bug is: PilotsForHire sits right after PilotRoster and caused recruiting-center pilots to show up in the hired roster.
-        // Solution is: stop parsing at PilotsForHire so only hired pilots are loaded.
-        int rmEnd = IndexOfAscii(data, "PilotsForHire\0", rmStart);
-        if (rmEnd < rmStart) rmEnd = IndexOfAscii(data, "/Script/MechWarrior.MWToiModel\0", rmStart);
-        if (rmEnd < rmStart) rmEnd = Math.Min(data.Length, rmStart + 128000);
+        var (rmStart, rmEnd, maxCount) = GetPilotRosterBounds(data);
+        if (rmStart < 0 || rmEnd <= rmStart || maxCount <= 0) return pilots;
 
         int searchPos = rmStart;
         int idx = 0;
-        while (searchPos < rmEnd && idx < 128)
+        while (searchPos < rmEnd && idx < maxCount)
         {
             int ssPos = IndexOfAscii(data, "PilotSkillSet\0", searchPos);
             if (ssPos < 0 || ssPos >= rmEnd) break;
@@ -2191,19 +2386,12 @@ internal static class Mw5SaveService
         if (desiredPilots == null || desiredPilots.Count == 0) return;
         var byIndex = desiredPilots.ToDictionary(p => p.Index);
 
-        int rmStart = IndexOfAscii(output, "/Script/MechWarrior.MWRosterModel\0", 0);
-        if (rmStart < 0) return;
-        int rosterStart = IndexOfAscii(output, "PilotRoster\0", rmStart);
-        if (rosterStart > rmStart) rmStart = rosterStart;
-        // Issue/bug is: unbounded patching could walk into PilotsForHire recruiting entries.
-        // Solution is: cap the patch range before PilotsForHire.
-        int rmEnd = IndexOfAscii(output, "PilotsForHire\0", rmStart);
-        if (rmEnd < rmStart) rmEnd = IndexOfAscii(output, "/Script/MechWarrior.MWToiModel\0", rmStart);
-        if (rmEnd < rmStart) rmEnd = Math.Min(output.Length, rmStart + 128000);
+        var (rmStart, rmEnd, maxCount) = GetPilotRosterBounds(output);
+        if (rmStart < 0 || rmEnd <= rmStart || maxCount <= 0) return;
 
         int searchPos = rmStart;
         int idx = 0;
-        while (searchPos < rmEnd && idx < 128)
+        while (searchPos < rmEnd && idx < maxCount)
         {
             int ssPos = IndexOfAscii(output, "PilotSkillSet\0", searchPos);
             if (ssPos < 0 || ssPos >= rmEnd) break;
@@ -2257,7 +2445,9 @@ internal static class Mw5SaveService
 
     private static (bool CantinasLocked, List<string> UnlockedTraits) ParseCantinaState(byte[] data)
     {
-        bool locked = true;
+        // Issue/bug is: Unreal Engine 4 GVAS omits default false booleans, so unlocked saves without bAreCantinasLocked were falsely marked locked even when traits were already active.
+        // Solution is: treat Cantinas as locked only when bAreCantinasLocked is explicitly present and true (and unlock whenever UnlockedMechTraitsList already has entries).
+        bool locked = false;
         int clPos = IndexOfAscii(data, "bAreCantinasLocked\0", 0);
         if (clPos >= 0)
         {
@@ -2386,14 +2576,50 @@ internal static class Mw5SaveService
         return output;
     }
 
-    public static bool IsMw5Running()
+    private static readonly object Mw5ProcCacheLock = new();
+    private static long _mw5RunningCheckedTicks = 0;
+    private static bool _mw5RunningCached = false;
+
+    private static bool HasProcessNamed(string processName)
     {
+        // Issue/bug is: Process.GetProcessesByName returns disposable Process instances that leaked native OS handles when unchecked.
+        // Solution is: dispose every returned Process handle inside a finally block.
+        Process[]? procs = null;
         try
         {
-            return Process.GetProcessesByName("MechWarrior-Win64-Shipping").Length > 0
-                || Process.GetProcessesByName("MW5Mercs").Length > 0;
+            procs = Process.GetProcessesByName(processName);
+            return procs.Length > 0;
         }
         catch { return false; }
+        finally
+        {
+            if (procs != null)
+            {
+                foreach (var p in procs)
+                {
+                    try { p.Dispose(); } catch { }
+                }
+            }
+        }
+    }
+
+    public static bool IsMw5Running()
+    {
+        long nowTicks = DateTime.UtcNow.Ticks;
+        lock (Mw5ProcCacheLock)
+        {
+            if (nowTicks - _mw5RunningCheckedTicks < TimeSpan.TicksPerMillisecond * 1500)
+            {
+                return _mw5RunningCached;
+            }
+        }
+        bool running = HasProcessNamed("MechWarrior-Win64-Shipping") || HasProcessNamed("MW5Mercs");
+        lock (Mw5ProcCacheLock)
+        {
+            _mw5RunningCached = running;
+            _mw5RunningCheckedTicks = nowTicks;
+        }
+        return running;
     }
 
     private static void EnsureSaveWritable(string savePath)
@@ -2519,10 +2745,180 @@ internal static class Mw5SaveService
         }
     }
 
-    private static SaveCampaignProgressDto ParseCampaignProgress(byte[] data, bool cantinasLocked)
+    // Issue/bug is: save progress parsing did not extract the player's current Star System or Inner Sphere region for tactical navigation.
+    // Solution is: safely probe MWStarmap GVAS properties and sibling Campaign.json metadata with clean normalization and region inference.
+    private static (string SystemName, string Region) ExtractCurrentSystemLocation(byte[] data, string? savePath)
+    {
+        static string CleanSystemToken(string raw)
+        {
+            if (string.IsNullOrWhiteSpace(raw)) return "";
+            string s = raw.Trim();
+            if (s.Equals("None", StringComparison.OrdinalIgnoreCase) || s.Length < 2 || s.Length > 64) return "";
+            if (s.Contains('/'))
+            {
+                s = s.Substring(s.LastIndexOf('/') + 1);
+                int dot = s.IndexOf('.');
+                if (dot > 0) s = s.Substring(0, dot);
+            }
+            string[] prefixes = { "StarSystem_", "StarSystemData_", "SS_", "System_", "Planet_", "Location_" };
+            foreach (string pfx in prefixes)
+            {
+                if (s.StartsWith(pfx, StringComparison.OrdinalIgnoreCase))
+                    s = s.Substring(pfx.Length);
+            }
+            s = s.Replace('_', ' ').Trim();
+            if (s.Length < 2 || s.Equals("None", StringComparison.OrdinalIgnoreCase)) return "";
+            // Reject raw 32-char hex GUIDs or pure numeric IDs
+            if (s.Length >= 32 && s.All(c => Uri.IsHexDigit(c) || c == '-')) return "";
+            if (s.All(char.IsDigit)) return "";
+            return s;
+        }
+
+        static string InferRegionFromSystem(string sysName)
+        {
+            if (string.IsNullOrWhiteSpace(sysName)) return "";
+            string low = sysName.ToLowerInvariant();
+            if (low.Contains("de berry") || low.Contains("davion") || low.Contains("new avalon") || low.Contains("kestrel") || low.Contains("robinson"))
+                return "Federated Suns";
+            if (low.Contains("solaris"))
+                return "Solaris VII (Lyran Space)";
+            if (low.Contains("skye") || low.Contains("tharkad") || low.Contains("steiner") || low.Contains("lyran") || low.Contains("hesperus"))
+                return "Lyran Commonwealth";
+            if (low.Contains("tikonov") || low.Contains("sian") || low.Contains("sarna") || low.Contains("capellan") || low.Contains("liao"))
+                return "Capellan Confederation";
+            if (low.Contains("rasalhague") || low.Contains("alleghe") || low.Contains("tukayyid"))
+                return "Free Rasalhague Republic";
+            if (low.Contains("luthien") || low.Contains("kurita") || low.Contains("draconis") || low.Contains("benjamin") || low.Contains("pesht"))
+                return "Draconis Combine";
+            if (low.Contains("atreus") || low.Contains("marik") || low.Contains("free worlds"))
+                return "Free Worlds League";
+            if (low.Contains("periphery") || low.Contains("taurian") || low.Contains("canopus"))
+                return "Periphery Border";
+            return "";
+        }
+
+        string foundSystem = "";
+        string[] modelAnchors =
+        {
+            "/Script/MechWarrior.MWStarmapModel ",
+            "/Script/MechWarrior.MWStarMapModel ",
+            "/Script/MechWarrior.MWStarmapState ",
+            "/Script/MechWarrior.MWTravelModel "
+        };
+        int searchStart = -1;
+        int searchEnd = data.Length;
+        foreach (string anchor in modelAnchors)
+        {
+            int idx = IndexOfAscii(data, anchor, 0);
+            if (idx >= 0)
+            {
+                searchStart = idx;
+                searchEnd = Math.Min(data.Length, idx + 65536);
+                break;
+            }
+        }
+
+        string[] propKeys =
+        {
+            "CurrentStarSystemName ",
+            "CurrentStarSystem ",
+            "CurrentStarSystemId ",
+            "CurrentSystemName ",
+            "CurrentSystem ",
+            "LastVisitedStarSystem ",
+            "StarSystemName "
+        };
+
+        int scanFrom = searchStart >= 0 ? searchStart : 0;
+        int scanTo = searchStart >= 0 ? searchEnd : Math.Min(data.Length, 262144);
+
+        foreach (string prop in propKeys)
+        {
+            int pos = IndexOfAscii(data, prop, scanFrom);
+            if (pos < 0 || pos >= scanTo) continue;
+            int q = pos + prop.Length;
+            string pType = ReadFString(data, ref q);
+            if ((pType == "NameProperty" || pType == "StrProperty") && q + 9 < scanTo)
+            {
+                q += 9;
+                string val = CleanSystemToken(ReadFString(data, ref q));
+                if (!string.IsNullOrEmpty(val))
+                {
+                    foundSystem = val;
+                    break;
+                }
+            }
+            else if (pType == "StructProperty" && q + 16 < scanTo)
+            {
+                int pan = IndexOfAscii(data, "PrimaryAssetName ", q);
+                if (pan >= q && pan < Math.Min(scanTo, q + 256))
+                {
+                    int pq = pan + "PrimaryAssetName ".Length;
+                    if (ReadFString(data, ref pq) == "NameProperty" && pq + 9 < scanTo)
+                    {
+                        pq += 9;
+                        string val = CleanSystemToken(ReadFString(data, ref pq));
+                        if (!string.IsNullOrEmpty(val))
+                        {
+                            foundSystem = val;
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+
+        // Fallback to sibling Campaign.json if it records a StarSystem / Location field for this save
+        if (string.IsNullOrEmpty(foundSystem) && !string.IsNullOrWhiteSpace(savePath))
+        {
+            try
+            {
+                string? dir = Path.GetDirectoryName(savePath);
+                string fileName = Path.GetFileName(savePath);
+                string stem = Path.GetFileNameWithoutExtension(savePath);
+                if (!string.IsNullOrWhiteSpace(dir))
+                {
+                    string cj = Path.Combine(dir, "Campaign.json");
+                    if (File.Exists(cj))
+                    {
+                        var jobj = JObject.Parse(File.ReadAllText(cj, Encoding.UTF8));
+                        if (jobj["Saves"] is JArray arr)
+                        {
+                            foreach (var tok in arr)
+                            {
+                                if (tok is not JObject so) continue;
+                                string sfn = (so["SaveFileName"]?.Value<string>() ?? "").Trim();
+                                if (!sfn.Equals(stem, StringComparison.OrdinalIgnoreCase) && !sfn.Equals(fileName, StringComparison.OrdinalIgnoreCase))
+                                    continue;
+                                foreach (string k in new[] { "StarSystem", "CurrentStarSystem", "CurrentSystem", "PlanetName", "Location" })
+                                {
+                                    string v = CleanSystemToken(so[k]?.Value<string>() ?? "");
+                                    if (!string.IsNullOrEmpty(v))
+                                    {
+                                        foundSystem = v;
+                                        break;
+                                    }
+                                }
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+            catch { }
+        }
+
+        string region = InferRegionFromSystem(foundSystem);
+        return (foundSystem, region);
+    }
+
+    private static SaveCampaignProgressDto ParseCampaignProgress(byte[] data, bool cantinasLocked, string? savePath = null)
     {
         var dto = new SaveCampaignProgressDto();
         var curDt = new DateTime(3015, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        var (curSys, curReg) = ExtractCurrentSystemLocation(data, savePath);
+        dto.CurrentSystemName = curSys;
+        dto.CurrentRegion = curReg;
 
         // 1. Decode exact in-game date from MWTimelineModel (StartingDateTicks + TotalTimeElapsed days)
         int tlStart = IndexOfAscii(data, "/Script/MechWarrior.MWTimelineModel\0", 0);
@@ -2676,10 +3072,17 @@ internal static class Mw5SaveService
             {
                 status = "Upcoming";
                 countdown = $"{FormatDaysSpan(daysToTrigger)} until trigger";
-                if (daysToTrigger <= 180)
+                // Issue/bug is: 180-day warnings left too little calendar buffer for long Mech refits and StarMap jumps before time-gated DLCs.
+                // Solution is: warn 365 days (1 full year) in advance and escalate to Urgent inside 90 days.
+                if (daysToTrigger <= 90)
+                {
+                    urgency = "Urgent";
+                    summary = $"IMMINENT ({daysToTrigger} days away): wrap up refits and stay near the conflict zone so you do not miss {title}.";
+                }
+                else if (daysToTrigger <= 365)
                 {
                     urgency = "Approaching";
-                    summary = $"APPROACHING SOON ({daysToTrigger} days away)! Finish Mech refits and avoid long StarMap jumps so you do not miss {title}.";
+                    summary = $"EARLY WARNING ({daysToTrigger} days away): less than 1 year until {title} triggers. Plan Mech refits and StarMap jumps accordingly.";
                 }
                 else
                 {
@@ -2711,7 +3114,10 @@ internal static class Mw5SaveService
             dto.DlcPathways.Add(new DlcPathwayDto
             {
                 Id = id, Title = title, Window = winStr, Status = status,
-                Countdown = countdown, Urgency = urgency, Summary = summary
+                Countdown = countdown, Urgency = urgency, Summary = summary,
+                DaysToTrigger = daysToTrigger,
+                DaysToDeadline = deadlineDt.HasValue ? daysToDeadline : null,
+                HasExpiry = deadlineDt.HasValue
             });
         }
 
@@ -2886,23 +3292,46 @@ internal static class Mw5SaveService
         return CreateBackupAndWriteAtomically(savePath, restoredBytes, skipBackup: true);
     }
 
-    public static int PruneOldBackups(string savePath, int keepLatest = 0)
+    public static int PruneOldBackups(string savePath, int keepLatest = 0, bool deleteAll = false, string? specificBackupPath = null)
     {
+        // Issue/bug is: backup cleanup only removed legacy .bak_*.sav files and left <SaveName>_Backup.sav undeletable from the UI.
+        // Solution is: support deleting a specific backup file, deleting all backups for the save, or pruning older backups beyond keepLatest while verifying directory and stem boundaries.
         if (string.IsNullOrWhiteSpace(savePath)) return 0;
         string? dir = Path.GetDirectoryName(savePath);
         string stem = Path.GetFileNameWithoutExtension(savePath);
         if (string.IsNullOrWhiteSpace(dir) || !Directory.Exists(dir)) return 0;
+        string fullDir = Path.GetFullPath(dir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
 
-        // Issue/bug is: old v1.0.0/v1.0.1 timestamped .bak_*.sav files stayed behind in SaveGames and showed up in MW5.
-        // Solution is: remove all legacy .bak_*.sav and .sav.bak files while keeping the single <SaveName>_Backup.sav intact.
+        if (!string.IsNullOrWhiteSpace(specificBackupPath))
+        {
+            string fullTarget = Path.GetFullPath(specificBackupPath);
+            string targetDir = (Path.GetDirectoryName(fullTarget) ?? "").TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            string targetName = Path.GetFileName(fullTarget);
+            bool isAllowedBackup = targetDir.Equals(fullDir, StringComparison.OrdinalIgnoreCase)
+                && targetName.StartsWith(stem, StringComparison.OrdinalIgnoreCase)
+                && (targetName.Equals($"{stem}_Backup.sav", StringComparison.OrdinalIgnoreCase)
+                    || targetName.Contains(".bak_", StringComparison.OrdinalIgnoreCase)
+                    || targetName.Equals($"{stem}.sav.bak", StringComparison.OrdinalIgnoreCase));
+            if (isAllowedBackup && File.Exists(fullTarget))
+            {
+                try { File.Delete(fullTarget); return 1; } catch { return 0; }
+            }
+            return 0;
+        }
+
         var files = Directory.GetFiles(dir, $"{stem}.bak_*.sav", SearchOption.TopDirectoryOnly)
             .Select(f => new FileInfo(f))
             .ToList();
         string legacySavBak = Path.Combine(dir, $"{stem}.sav.bak");
         if (File.Exists(legacySavBak)) files.Add(new FileInfo(legacySavBak));
+        string singleBackup = Path.Combine(dir, $"{stem}_Backup.sav");
+        if (deleteAll && File.Exists(singleBackup)) files.Add(new FileInfo(singleBackup));
+
+        var ordered = files.OrderByDescending(f => f.LastWriteTimeUtc).ToList();
+        var toDelete = deleteAll ? ordered : ordered.Skip(Math.Max(0, keepLatest)).ToList();
 
         int deleted = 0;
-        foreach (var fi in files)
+        foreach (var fi in toDelete)
         {
             try { fi.Delete(); deleted++; } catch { }
         }
@@ -3060,6 +3489,8 @@ internal static class Program
                 var candidate = new HttpListener();
                 candidate.Prefixes.Add($"http://127.0.0.1:{p}/");
                 candidate.Start();
+                PreWarmFileDialogsAsync();
+                LiveOverlayService.Initialize(GetDefaultSaveGamesDir());
                 listener = candidate;
                 port = p;
                 break;
@@ -3103,7 +3534,7 @@ internal static class Program
                 if (!HasSeenClient) continue;
                 bool scanning;
                 lock (ScanLock) { scanning = CurrentScan.Running; }
-                if (scanning || Volatile.Read(ref ActiveSseClients) > 0)
+                if (scanning || Volatile.Read(ref ActiveSseClients) > 0 || LiveOverlayService.ShouldKeepAppAlive())
                 {
                     Interlocked.Exchange(ref LastHeartbeatTicks, DateTime.UtcNow.Ticks);
                     continue;
@@ -3119,6 +3550,7 @@ internal static class Program
 
         Console.CancelKeyPress += (_, e) => { e.Cancel = true; ShutdownEvent.Set(); };
         ShutdownEvent.Wait();
+        try { LiveOverlayService.Shutdown(); } catch { }
         try { listener.Stop(); } catch { }
         return 0;
     }
@@ -3284,7 +3716,9 @@ internal static class Program
             if (method == "POST" && path == "/api/browse-file")
             {
                 var req = ParseJObjectOrEmpty(ReadBody(ctx.Request));
-                var (picked, err) = OpenWindowsFileDialog(req["title"]?.Value<string>() ?? "Select MW5 Save File (.sav)", req["initialPath"]?.Value<string>() ?? GetDefaultSaveGamesDir(), "MW5 Save Files (*.sav)|*.sav|All Files (*.*)|*.*");
+                string initDir = req["initialPath"]?.Value<string>() ?? "";
+                if (string.IsNullOrWhiteSpace(initDir) || !Directory.Exists(initDir)) initDir = GetDefaultSaveGamesDir();
+                var (picked, err) = OpenWindowsFileDialog(req["title"]?.Value<string>() ?? "Select MW5 Save File (.sav)", initDir, "MW5 Save Files (*.sav)|*.sav|All Files (*.*)|*.*");
                 WriteJson(ctx.Response, 200, new { path = picked ?? "", cancelled = string.IsNullOrWhiteSpace(picked), error = err ?? "" });
                 return;
             }
@@ -3296,7 +3730,10 @@ internal static class Program
             if (method == "POST" && path == "/api/save/load")
             {
                 var req = ParseJObjectOrEmpty(ReadBody(ctx.Request));
-                WriteJson(ctx.Response, 200, Mw5SaveService.LoadSave(req["savePath"]?.Value<string>() ?? ""));
+                string sp = req["savePath"]?.Value<string>() ?? "";
+                var loaded = Mw5SaveService.LoadSave(sp);
+                LiveOverlayService.NotifyLoadedSave(loaded);
+                WriteJson(ctx.Response, 200, loaded);
                 return;
             }
             if (method == "POST" && path == "/api/save/write")
@@ -3356,7 +3793,9 @@ internal static class Program
             {
                 var req = ParseJObjectOrEmpty(ReadBody(ctx.Request));
                 int keep = req["keepLatest"]?.Value<int?>() ?? 3;
-                int deleted = Mw5SaveService.PruneOldBackups(req["savePath"]?.Value<string>() ?? "", keep);
+                bool deleteAll = req["deleteAll"]?.Value<bool?>() ?? false;
+                string? specificPath = req["backupPath"]?.Value<string>();
+                int deleted = Mw5SaveService.PruneOldBackups(req["savePath"]?.Value<string>() ?? "", keep, deleteAll, specificPath);
                 WriteJson(ctx.Response, 200, new { deleted });
                 return;
             }
@@ -3370,6 +3809,58 @@ internal static class Program
                 }
                 _ = Task.Run(() => ExecuteScanJob(req));
                 WriteJson(ctx.Response, 202, new { started = true });
+                return;
+            }
+            if (method == "GET" && path == "/api/engine-ini/status")
+            {
+                int modCount = GetDetectedModCount();
+                var hw = EngineIniService.DetectHardware(modCount, forceRefresh: true);
+                var audit = EngineIniService.AuditEngineIni(hw.EngineIniPath);
+                var rec = EngineIniService.BuildRecommendedOptions(hw);
+                WriteJson(ctx.Response, 200, new { hardware = hw, audit, recommendedOptions = rec });
+                return;
+            }
+            if (method == "POST" && path == "/api/engine-ini/preview")
+            {
+                var req = JsonConvert.DeserializeObject<EngineIniOptions>(ReadBody(ctx.Request)) ?? new EngineIniOptions();
+                var hw = EngineIniService.DetectHardware(GetDetectedModCount(), forceRefresh: false);
+                string text = EngineIniService.GenerateEngineIni(req, hw);
+                WriteJson(ctx.Response, 200, new { generatedText = text, engineIniPath = hw.EngineIniPath });
+                return;
+            }
+            if (method == "POST" && path == "/api/engine-ini/apply")
+            {
+                var req = JsonConvert.DeserializeObject<EngineIniApplyRequest>(ReadBody(ctx.Request)) ?? new EngineIniApplyRequest();
+                var hw = EngineIniService.DetectHardware(GetDetectedModCount());
+                string content = string.IsNullOrWhiteSpace(req.Content)
+                    ? EngineIniService.GenerateEngineIni(req.Options ?? EngineIniService.BuildRecommendedOptions(hw), hw)
+                    : req.Content;
+                var result = EngineIniService.ApplyEngineIni(content, hw.EngineIniPath);
+                WriteJson(ctx.Response, 200, new { applied = true, path = result.Path, backupPath = result.BackupPath, backupCreated = result.BackupCreated });
+                return;
+            }
+            if (method == "POST" && path == "/api/engine-ini/restore")
+            {
+                var hw = EngineIniService.DetectHardware(GetDetectedModCount());
+                string restoredPath = EngineIniService.RestoreEngineIni(hw.EngineIniPath);
+                WriteJson(ctx.Response, 200, new { restored = true, path = restoredPath });
+                return;
+            }
+            if (method == "GET" && path == "/api/overlay/status")
+            {
+                WriteJson(ctx.Response, 200, LiveOverlayService.GetStatus());
+                return;
+            }
+            if (method == "POST" && path == "/api/overlay/settings")
+            {
+                var body = ReadBody(ctx.Request);
+                var req = JsonConvert.DeserializeObject<OverlaySettingsDto>(body) ?? new OverlaySettingsDto();
+                WriteJson(ctx.Response, 200, LiveOverlayService.UpdateSettings(req));
+                return;
+            }
+            if (method == "POST" && path == "/api/overlay/cycle")
+            {
+                WriteJson(ctx.Response, 200, LiveOverlayService.CycleMode());
                 return;
             }
             if (method == "POST" && path == "/api/shutdown")
@@ -3821,14 +4312,36 @@ internal static class Program
             catch { }
         }
 
-        return new { appVersion = "Bay9 v1.0.2 (MW5 Mod Scanner + Native Save Editor)", hasCachedCatalog = hasCached, cachedCount, cachedAt, platforms };
+        return new { appVersion = "Bay9 v1.2.0 (MW5 Mod Scanner + Native Save Editor)", hasCachedCatalog = hasCached, cachedCount, cachedAt, platforms };
     }
 
     [System.Runtime.InteropServices.DllImport("user32.dll")]
-    private static extern bool SetForegroundWindow(IntPtr hWnd);
+    private static extern IntPtr GetForegroundWindow();
 
-    // Issue/bug is: placing the WinForms owner window at (-32000, -32000) caused FolderBrowserDialog and OpenFileDialog to open off-screen or behind the browser, and empty catch blocks hid failures.
-    // Solution is: use a centered transparent TopMost owner window with SetForegroundWindow, enable visual styles, and return any dialog error cleanly.
+    private sealed class Win32WindowOwner : System.Windows.Forms.IWin32Window
+    {
+        public IntPtr Handle { get; }
+        public Win32WindowOwner(IntPtr handle) => Handle = handle;
+    }
+
+    // Issue/bug is: Windows Foreground Lock Timeout ignores SetForegroundWindow from a background server process, so a hidden TopMost WinForms owner caused Browse dialogs to open behind the browser window.
+    // Solution is: parent FolderBrowserDialog and OpenFileDialog directly to the active foreground browser window via GetForegroundWindow() so Windows always renders the dialog on top.
+    private static void PreWarmFileDialogsAsync()
+    {
+        var t = new Thread(() =>
+        {
+            try
+            {
+                EnsureVisualStylesOnce();
+                using var _ = new System.Windows.Forms.OpenFileDialog();
+            }
+            catch { }
+        });
+        t.IsBackground = true;
+        t.SetApartmentState(ApartmentState.STA);
+        t.Start();
+    }
+
     private static int _visualStylesInitialized = 0;
 
     private static void EnsureVisualStylesOnce()
@@ -3841,33 +4354,16 @@ internal static class Program
         }
     }
 
-    private static System.Windows.Forms.Form CreateDialogOwner()
-    {
-        var owner = new System.Windows.Forms.Form
-        {
-            TopMost = true,
-            Opacity = 0.0,
-            FormBorderStyle = System.Windows.Forms.FormBorderStyle.None,
-            StartPosition = System.Windows.Forms.FormStartPosition.CenterScreen,
-            Size = new System.Drawing.Size(1, 1),
-            ShowInTaskbar = false
-        };
-        owner.Show();
-        owner.Activate();
-        SetForegroundWindow(owner.Handle);
-        return owner;
-    }
-
     private static (string? Path, string? Error) OpenWindowsFolderDialog(string title, string initialPath)
     {
         string? result = null;
         string? error = null;
+        IntPtr fgHwnd = GetForegroundWindow();
         var t = new Thread(() =>
         {
             try
             {
                 EnsureVisualStylesOnce();
-                using var owner = CreateDialogOwner();
                 using var dlg = new System.Windows.Forms.FolderBrowserDialog
                 {
                     Description = title,
@@ -3879,11 +4375,11 @@ internal static class Program
                     dlg.InitialDirectory = initialPath;
                     dlg.SelectedPath = initialPath;
                 }
-                if (dlg.ShowDialog(owner) == System.Windows.Forms.DialogResult.OK)
+                var dr = fgHwnd != IntPtr.Zero ? dlg.ShowDialog(new Win32WindowOwner(fgHwnd)) : dlg.ShowDialog();
+                if (dr == System.Windows.Forms.DialogResult.OK)
                 {
                     result = dlg.SelectedPath;
                 }
-                owner.Close();
             }
             catch (Exception ex)
             {
@@ -3900,29 +4396,33 @@ internal static class Program
     {
         string? result = null;
         string? error = null;
+        IntPtr fgHwnd = GetForegroundWindow();
         var t = new Thread(() =>
         {
             try
             {
                 EnsureVisualStylesOnce();
-                using var owner = CreateDialogOwner();
+                // Issue/bug is: first-time OpenFileDialog cold-starts WinForms shell COM and link dereferencing, causing noticeable lag on Browse .sav.
+                // Solution is: pre-warm WinForms at startup and disable unnecessary link dereferencing and path validation delays on OpenFileDialog.
                 using var dlg = new System.Windows.Forms.OpenFileDialog
                 {
                     Title = title,
                     Filter = filter,
-                    RestoreDirectory = true,
+                    RestoreDirectory = false,
                     AutoUpgradeEnabled = true,
+                    DereferenceLinks = false,
+                    ValidateNames = false,
                     CheckFileExists = true
                 };
                 if (!string.IsNullOrWhiteSpace(initialDir) && Directory.Exists(initialDir))
                 {
                     dlg.InitialDirectory = initialDir;
                 }
-                if (dlg.ShowDialog(owner) == System.Windows.Forms.DialogResult.OK)
+                var dr = fgHwnd != IntPtr.Zero ? dlg.ShowDialog(new Win32WindowOwner(fgHwnd)) : dlg.ShowDialog();
+                if (dr == System.Windows.Forms.DialogResult.OK)
                 {
                     result = dlg.FileName;
                 }
-                owner.Close();
             }
             catch (Exception ex)
             {
@@ -4473,11 +4973,2191 @@ internal static class Program
         return samples;
     }
 
-    private static string ReadBody(HttpListenerRequest req) { using var sr = new StreamReader(req.InputStream, req.ContentEncoding ?? Encoding.UTF8); return sr.ReadToEnd(); }
+    private static readonly object ModCountCacheLock = new();
+    private static string _cachedModCountPath = "";
+    private static DateTime _cachedModCountUtc = DateTime.MinValue;
+    private static int _cachedModCountVal = 0;
+
+    private static int GetDetectedModCount()
+    {
+        // Issue/bug is: re-parsing mw5_mod_catalog.json on every Engine.ini preview click caused noticeable latency on large mod catalogs.
+        // Solution is: cache the counted mod total keyed by catalog file path and LastWriteTimeUtc so preview calls complete immediately.
+        try
+        {
+            string catPath = GetCatalogPath();
+            if (!File.Exists(catPath)) return 0;
+            DateTime mtime = File.GetLastWriteTimeUtc(catPath);
+            lock (ModCountCacheLock)
+            {
+                if (_cachedModCountPath.Equals(catPath, StringComparison.OrdinalIgnoreCase) && _cachedModCountUtc == mtime)
+                {
+                    return _cachedModCountVal;
+                }
+            }
+
+            var (savedFps, savedEntries) = LoadExistingCatalogState();
+            var mods = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var key in savedFps.Keys)
+            {
+                if (!string.IsNullOrWhiteSpace(key)
+                    && !key.Equals("BaseGame/DLC", StringComparison.OrdinalIgnoreCase)
+                    && !key.Equals("BaseGame", StringComparison.OrdinalIgnoreCase))
+                {
+                    mods.Add(key);
+                }
+            }
+            if (mods.Count == 0)
+            {
+                foreach (var entry in savedEntries)
+                {
+                    string m = entry.SourceMod ?? "";
+                    if (!string.IsNullOrWhiteSpace(m)
+                        && !m.Equals("BaseGame/DLC", StringComparison.OrdinalIgnoreCase)
+                        && !m.Equals("BaseGame", StringComparison.OrdinalIgnoreCase))
+                    {
+                        mods.Add(m);
+                    }
+                }
+            }
+            int count = mods.Count;
+            lock (ModCountCacheLock)
+            {
+                _cachedModCountPath = catPath;
+                _cachedModCountUtc = mtime;
+                _cachedModCountVal = count;
+            }
+            return count;
+        }
+        catch { return 0; }
+    }
+
+    private static string ReadBody(HttpListenerRequest req)
+    {
+        // Issue/bug is: reading HttpListenerRequest.InputStream without a size cap allowed malformed or oversized requests to exhaust memory.
+        // Solution is: reject payloads above a 25 MB safety ceiling before reading the stream.
+        const long maxBytes = 25L * 1024L * 1024L;
+        if (req.ContentLength64 > maxBytes) throw new InvalidOperationException("Request payload exceeds 25 MB safety limit.");
+        using var sr = new StreamReader(req.InputStream, req.ContentEncoding ?? Encoding.UTF8);
+        return sr.ReadToEnd();
+    }
     private static void WriteJson(HttpListenerResponse res, int status, object payload) => WriteResponse(res, status, "application/json; charset=utf-8", Encoding.UTF8.GetBytes(JsonConvert.SerializeObject(payload)));
+    // Issue/bug is: WriteResponse omitted Cache-Control headers, allowing Edge/Chrome app windows to serve stale cached mw5_decoder.html after rebuilding Bay9.exe.
+    // Solution is: attach no-store/no-cache headers to every local HTTP response so rebuilt UI assets always load fresh.
     private static void WriteResponse(HttpListenerResponse res, int status, string contentType, byte[] bytes)
     {
+        res.Headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0";
+        res.Headers["Pragma"] = "no-cache";
         res.StatusCode = status; res.ContentType = contentType; res.ContentLength64 = bytes.Length;
         res.OutputStream.Write(bytes, 0, bytes.Length); res.OutputStream.Close();
     }
+}
+
+
+internal sealed class HardwareProfileDto
+{
+    public string CpuName { get; set; } = "Unknown CPU";
+    public int PhysicalCores { get; set; }
+    public int LogicalCores { get; set; }
+    public string GpuName { get; set; } = "Unknown GPU";
+    public long GpuVramMb { get; set; }
+    public long SystemRamMb { get; set; }
+    public int InstalledModCount { get; set; }
+    public string EngineIniPath { get; set; } = "";
+    public bool EngineIniExists { get; set; }
+    public bool BackupExists { get; set; }
+    public string BackupPath { get; set; } = "";
+    public bool Mw5Running { get; set; }
+}
+
+internal sealed class EngineIniFindingDto
+{
+    public string Severity { get; set; } = "info";
+    public string Category { get; set; } = "";
+    public int LineNumber { get; set; }
+    public string LineText { get; set; } = "";
+    public string Message { get; set; } = "";
+}
+
+internal sealed class EngineIniAuditDto
+{
+    public bool Exists { get; set; }
+    public string Path { get; set; } = "";
+    public int LineCount { get; set; }
+    public int DeadUe5Count { get; set; }
+    public int StutterTrapCount { get; set; }
+    public int D3d12Count { get; set; }
+    public bool LoggingDisabled { get; set; }
+    public string CurrentContent { get; set; } = "";
+    public List<EngineIniFindingDto> Findings { get; set; } = new();
+}
+
+internal sealed class EngineIniOptions
+{
+    public bool VsyncOff { get; set; } = true;
+    public bool AllowTearing { get; set; } = true;
+    public bool MotionBlurOff { get; set; } = true;
+    public bool FilmGrainOff { get; set; } = true;
+    public bool ChromaticAberrationOff { get; set; } = true;
+    public double Sharpen { get; set; } = 1.5;
+    public bool AudioCushion { get; set; } = false;
+    public int PoolSizeMb { get; set; } = 4096;
+    public int IoCacheMb { get; set; } = 128;
+    public bool EnablePakCache { get; set; } = true;
+}
+
+internal sealed class EngineIniApplyRequest
+{
+    public string Content { get; set; } = "";
+    public EngineIniOptions? Options { get; set; }
+}
+
+internal static class EngineIniService
+{
+    [StructLayout(LayoutKind.Sequential)]
+    private struct MEMORYSTATUSEX
+    {
+        public uint dwLength;
+        public uint dwMemoryLoad;
+        public ulong ullTotalPhys;
+        public ulong ullAvailPhys;
+        public ulong ullTotalPageFile;
+        public ulong ullAvailPageFile;
+        public ulong ullTotalVirtual;
+        public ulong ullAvailVirtual;
+        public ulong ullAvailExtendedVirtual;
+    }
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool GlobalMemoryStatusEx(ref MEMORYSTATUSEX lpBuffer);
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct SYSTEM_LOGICAL_PROCESSOR_INFORMATION
+    {
+        public UIntPtr ProcessorMask;
+        public uint Relationship;
+        public ulong Data1;
+        public ulong Data2;
+    }
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool GetLogicalProcessorInformation(IntPtr buffer, ref uint returnLength);
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct DXGI_ADAPTER_DESC1
+    {
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)]
+        public string Description;
+        public uint VendorId;
+        public uint DeviceId;
+        public uint SubSysId;
+        public uint Revision;
+        public UIntPtr DedicatedVideoMemory;
+        public UIntPtr DedicatedSystemMemory;
+        public UIntPtr SharedSystemMemory;
+        public long AdapterLuid;
+        public uint Flags;
+    }
+
+    [DllImport("dxgi.dll")]
+    private static extern int CreateDXGIFactory1(ref Guid riid, out IntPtr ppFactory);
+
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)]
+    private delegate uint ComReleaseDelegate(IntPtr self);
+
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)]
+    private delegate int EnumAdapters1Delegate(IntPtr factory, uint index, out IntPtr adapter);
+
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)]
+    private delegate int GetDesc1Delegate(IntPtr adapter, out DXGI_ADAPTER_DESC1 desc);
+
+    private static void ReleaseComPtr(IntPtr ptr)
+    {
+        if (ptr == IntPtr.Zero) return;
+        IntPtr vtable = Marshal.ReadIntPtr(ptr);
+        IntPtr fn = Marshal.ReadIntPtr(vtable, 2 * IntPtr.Size);
+        var rel = Marshal.GetDelegateForFunctionPointer<ComReleaseDelegate>(fn);
+        rel(ptr);
+    }
+
+    private static (string Name, long VramMb) DetectPrimaryGpuViaDxgi()
+    {
+        // Issue/bug is: WMI Win32_VideoController.AdapterRAM overflows at 4 GB on a 32-bit integer for modern high-VRAM GPUs.
+        // Solution is: query DXGI IDXGIFactory1.EnumAdapters1 and IDXGIAdapter1.GetDesc1 directly for 64-bit DedicatedVideoMemory.
+        IntPtr factory = IntPtr.Zero;
+        try
+        {
+            var iidFactory1 = new Guid("770aae78-f26f-4dba-a829-253c83d1b387");
+            int hr = CreateDXGIFactory1(ref iidFactory1, out factory);
+            if (hr != 0 || factory == IntPtr.Zero) return ("Unknown GPU", 0);
+
+            IntPtr fVtable = Marshal.ReadIntPtr(factory);
+            var enumAdapters1 = Marshal.GetDelegateForFunctionPointer<EnumAdapters1Delegate>(Marshal.ReadIntPtr(fVtable, 12 * IntPtr.Size));
+
+            string bestName = "Unknown GPU";
+            ulong bestVram = 0;
+            for (uint i = 0; i < 16; i++)
+            {
+                int ehr = enumAdapters1(factory, i, out IntPtr adapter);
+                if (ehr != 0 || adapter == IntPtr.Zero) break;
+                try
+                {
+                    IntPtr aVtable = Marshal.ReadIntPtr(adapter);
+                    var getDesc1 = Marshal.GetDelegateForFunctionPointer<GetDesc1Delegate>(Marshal.ReadIntPtr(aVtable, 10 * IntPtr.Size));
+                    if (getDesc1(adapter, out var desc) == 0)
+                    {
+                        bool isSoftware = (desc.Flags & 0x2u) != 0;
+                        ulong vram = desc.DedicatedVideoMemory.ToUInt64();
+                        if (!isSoftware && vram >= bestVram)
+                        {
+                            bestVram = vram;
+                            bestName = (desc.Description ?? "Unknown GPU").Trim();
+                        }
+                    }
+                }
+                finally { ReleaseComPtr(adapter); }
+            }
+            return (bestName, (long)(bestVram / (1024UL * 1024UL)));
+        }
+        catch
+        {
+            return ("Unknown GPU", 0);
+        }
+        finally
+        {
+            ReleaseComPtr(factory);
+        }
+    }
+
+    private static int DetectPhysicalCoreCount()
+    {
+        try
+        {
+            uint len = 0;
+            GetLogicalProcessorInformation(IntPtr.Zero, ref len);
+            if (len == 0) return Math.Max(1, Environment.ProcessorCount / 2);
+            IntPtr buf = Marshal.AllocHGlobal((int)len);
+            try
+            {
+                if (!GetLogicalProcessorInformation(buf, ref len)) return Math.Max(1, Environment.ProcessorCount / 2);
+                int structSize = Marshal.SizeOf<SYSTEM_LOGICAL_PROCESSOR_INFORMATION>();
+                int count = (int)len / structSize;
+                int cores = 0;
+                for (int i = 0; i < count; i++)
+                {
+                    var info = Marshal.PtrToStructure<SYSTEM_LOGICAL_PROCESSOR_INFORMATION>(IntPtr.Add(buf, i * structSize));
+                    if (info.Relationship == 0) cores++;
+                }
+                return cores > 0 ? cores : Math.Max(1, Environment.ProcessorCount / 2);
+            }
+            finally { Marshal.FreeHGlobal(buf); }
+        }
+        catch { return Math.Max(1, Environment.ProcessorCount / 2); }
+    }
+
+    private static long DetectSystemRamMb()
+    {
+        try
+        {
+            var ms = new MEMORYSTATUSEX { dwLength = (uint)Marshal.SizeOf<MEMORYSTATUSEX>() };
+            if (GlobalMemoryStatusEx(ref ms)) return (long)(ms.ullTotalPhys / (1024UL * 1024UL));
+        }
+        catch { }
+        return 0;
+    }
+
+    private static string DetectCpuName()
+    {
+        try
+        {
+            var val = Microsoft.Win32.Registry.GetValue(@"HKEY_LOCAL_MACHINE\HARDWARE\DESCRIPTION\System\CentralProcessor\0", "ProcessorNameString", "") as string;
+            if (!string.IsNullOrWhiteSpace(val)) return Regex.Replace(val.Trim(), @"\s+", " ");
+        }
+        catch { }
+        return $"{Environment.ProcessorCount}-Thread CPU";
+    }
+
+    public static string GetDefaultEngineIniPath()
+    {
+        string localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        return Path.Combine(localAppData, "MW5Mercs", "Saved", "Config", "WindowsNoEditor", "Engine.ini");
+    }
+
+    private static readonly object HwCacheLock = new();
+    private static HardwareProfileDto? _cachedHw;
+
+    public static HardwareProfileDto DetectHardware(int installedModCount, bool forceRefresh = false)
+    {
+        string iniPath = GetDefaultEngineIniPath();
+        string bakPath = iniPath + ".bay9_backup";
+        lock (HwCacheLock)
+        {
+            if (!forceRefresh && _cachedHw != null)
+            {
+                return new HardwareProfileDto
+                {
+                    CpuName = _cachedHw.CpuName,
+                    PhysicalCores = _cachedHw.PhysicalCores,
+                    LogicalCores = _cachedHw.LogicalCores,
+                    GpuName = _cachedHw.GpuName,
+                    GpuVramMb = _cachedHw.GpuVramMb,
+                    SystemRamMb = _cachedHw.SystemRamMb,
+                    InstalledModCount = installedModCount,
+                    EngineIniPath = iniPath,
+                    EngineIniExists = File.Exists(iniPath),
+                    BackupExists = File.Exists(bakPath),
+                    BackupPath = bakPath,
+                    Mw5Running = Mw5SaveService.IsMw5Running()
+                };
+            }
+        }
+        var (gpuName, vramMb) = DetectPrimaryGpuViaDxgi();
+        var fresh = new HardwareProfileDto
+        {
+            CpuName = DetectCpuName(),
+            PhysicalCores = DetectPhysicalCoreCount(),
+            LogicalCores = Environment.ProcessorCount,
+            GpuName = gpuName,
+            GpuVramMb = vramMb,
+            SystemRamMb = DetectSystemRamMb(),
+            InstalledModCount = installedModCount,
+            EngineIniPath = iniPath,
+            EngineIniExists = File.Exists(iniPath),
+            BackupExists = File.Exists(bakPath),
+            BackupPath = bakPath,
+            Mw5Running = Mw5SaveService.IsMw5Running()
+        };
+        lock (HwCacheLock) { _cachedHw = fresh; }
+        return fresh;
+    }
+
+    public static EngineIniOptions BuildRecommendedOptions(HardwareProfileDto hw)
+    {
+        int pool = hw.GpuVramMb >= 15000 ? 8192 : hw.GpuVramMb >= 10000 ? 6144 : hw.GpuVramMb >= 7500 ? 4096 : 3072;
+        int ioCache = hw.SystemRamMb >= 24000 ? 256 : 128;
+        return new EngineIniOptions
+        {
+            VsyncOff = true,
+            AllowTearing = true,
+            MotionBlurOff = true,
+            FilmGrainOff = true,
+            ChromaticAberrationOff = true,
+            Sharpen = 1.5,
+            AudioCushion = hw.PhysicalCores <= 4,
+            PoolSizeMb = pool,
+            IoCacheMb = ioCache,
+            EnablePakCache = true
+        };
+    }
+
+    private static readonly string[] Ue5OnlyPrefixes =
+    {
+        "r.nanite.", "r.lumen.", "r.lumenscene.", "r.megalights.", "r.shadow.virtual.",
+        "r.tsr.", "r.rdg.", "r.io.directstorage.", "p.chaos.", "wp.runtime.",
+        "r.fidelityfx.fsr2", "r.fidelityfx.fsr3", "r.fidelityfx.fsr4", "r.streamline.", "landscape.rendernanite"
+    };
+
+    public static EngineIniAuditDto AuditEngineIni(string path)
+    {
+        // Issue/bug is: exact string checks missed spaced assignments and 40 UE5-Only findings buried critical Stutter Traps at the bottom of the list.
+        // Solution is: normalize whitespace around equals signs, cap UE5/DX12 samples separately with summary notes, sort findings by severity, and return current text for comparison.
+        var dto = new EngineIniAuditDto { Path = path, Exists = File.Exists(path) };
+        if (!dto.Exists) return dto;
+
+        string fullText = File.ReadAllText(path);
+        dto.CurrentContent = fullText.Length <= 65536 ? fullText : fullText[..65536] + "\r\n; ... truncated at 64 KB for display ...";
+        string[] lines = fullText.Replace("\r\n", "\n").Replace("\r", "\n").Split('\n');
+        dto.LineCount = lines.Length;
+        int ue5Sampled = 0;
+        int d3d12Sampled = 0;
+
+        for (int i = 0; i < lines.Length; i++)
+        {
+            string raw = lines[i].Trim();
+            if (string.IsNullOrEmpty(raw) || raw.StartsWith(";") || raw.StartsWith("#") || raw.StartsWith("[")) continue;
+            int semi = raw.IndexOf(';');
+            string clean = (semi >= 0 ? raw[..semi] : raw).Trim();
+            string norm = Regex.Replace(clean, @"\s*=\s*", "=");
+            string low = norm.ToLowerInvariant();
+            int ln = i + 1;
+
+            if (Ue5OnlyPrefixes.Any(p => low.StartsWith(p)))
+            {
+                dto.DeadUe5Count++;
+                if (ue5Sampled < 10)
+                {
+                    ue5Sampled++;
+                    dto.Findings.Add(new EngineIniFindingDto { Severity = "warn", Category = "UE5-Only", LineNumber = ln, LineText = clean, Message = "Unreal Engine 5 setting ignored by MW5 (UE4.26)." });
+                }
+                continue;
+            }
+            if (low.StartsWith("d3d12.") || low.StartsWith("r.d3d12."))
+            {
+                dto.D3d12Count++;
+                if (d3d12Sampled < 8)
+                {
+                    d3d12Sampled++;
+                    dto.Findings.Add(new EngineIniFindingDto { Severity = "info", Category = "DX12-Only", LineNumber = ln, LineText = clean, Message = "Only applies under DX12; inactive if running DX11." });
+                }
+                continue;
+            }
+            if (low == "allowasyncrenderthreadupdatesduringgamethreadupdates=0" || low == "r.allowasyncrenderthreadupdatesduringgamethreadupdates=0")
+            {
+                dto.StutterTrapCount++;
+                dto.Findings.Add(new EngineIniFindingDto { Severity = "error", Category = "Stutter Trap", LineNumber = ln, LineText = clean, Message = "Disables async RenderThread updates and stalls GameThread every frame." });
+            }
+            else if (low == "r.gtsynctype=2")
+            {
+                dto.StutterTrapCount++;
+                dto.Findings.Add(new EngineIniFindingDto { Severity = "error", Category = "Stutter Trap", LineNumber = ln, LineText = clean, Message = "Forces extra GameThread sync waits on CPU-bound systems." });
+            }
+            else if (low == "r.createshadersonload=1" || low == "niagara.createshadersonload=1")
+            {
+                dto.StutterTrapCount++;
+                dto.Findings.Add(new EngineIniFindingDto { Severity = "error", Category = "Tab Lag", LineNumber = ln, LineText = clean, Message = "Blocks GameThread synchronously to compile shaders during tab and asset loads." });
+            }
+            else if (low == "r.renderthread.priority=2" || low == "r.rhithread.priority=2" || low == "s.asyncloadingthreadpriority=2")
+            {
+                dto.StutterTrapCount++;
+                dto.Findings.Add(new EngineIniFindingDto { Severity = "warn", Category = "CPU Starvation", LineNumber = ln, LineText = clean, Message = "Elevated worker thread priority can starve GameThread on 4-core CPUs." });
+            }
+            else if (low == "r.streaming.usefixedpoolsize=0" || low == "r.texturestreaming.discardunusedmips=1")
+            {
+                dto.StutterTrapCount++;
+                dto.Findings.Add(new EngineIniFindingDto { Severity = "warn", Category = "VRAM Thrash", LineNumber = ln, LineText = clean, Message = "Forces repeated CPU-to-GPU texture re-streaming instead of keeping textures in VRAM." });
+            }
+            else if (low == "r.streaming.poolsize=0")
+            {
+                dto.StutterTrapCount++;
+                dto.Findings.Add(new EngineIniFindingDto { Severity = "warn", Category = "VRAM Risk", LineNumber = ln, LineText = clean, Message = "Setting PoolSize=0 removes VRAM streaming bounds and can trigger out-of-memory crashes on heavily modded saves." });
+            }
+            else if (low == "gc.creategcclusters=1" || low == "r.bforcegcafterlevelstreamedout=0" || low == "s.forcegcafterlevelstreamedout=1")
+            {
+                dto.StutterTrapCount++;
+                dto.Findings.Add(new EngineIniFindingDto { Severity = "warn", Category = "GC Risk", LineNumber = ln, LineText = clean, Message = "Can cause mid-tab pauses or modded Blueprint instability in UE4.26." });
+            }
+            else if (low == "global=all off")
+            {
+                dto.LoggingDisabled = true;
+                dto.Findings.Add(new EngineIniFindingDto { Severity = "info", Category = "Logging", LineNumber = ln, LineText = clean, Message = "Suppresses Unreal Engine log output." });
+            }
+        }
+
+        if (dto.DeadUe5Count > ue5Sampled)
+        {
+            dto.Findings.Add(new EngineIniFindingDto
+            {
+                Severity = "warn",
+                Category = "UE5-Only Summary",
+                LineNumber = 0,
+                LineText = $"{dto.DeadUe5Count - ue5Sampled} additional UE5-only lines omitted from sample list",
+                Message = $"Total of {dto.DeadUe5Count} dead Unreal Engine 5 settings detected in this file."
+            });
+        }
+        if (dto.D3d12Count > d3d12Sampled)
+        {
+            dto.Findings.Add(new EngineIniFindingDto
+            {
+                Severity = "info",
+                Category = "DX12-Only Summary",
+                LineNumber = 0,
+                LineText = $"{dto.D3d12Count - d3d12Sampled} additional DX12-only lines omitted from sample list",
+                Message = $"Total of {dto.D3d12Count} DX12-only settings detected in this file."
+            });
+        }
+
+        int Rank(string s) => s switch { "error" => 0, "warn" => 1, _ => 2 };
+        dto.Findings = dto.Findings.OrderBy(f => Rank(f.Severity)).ThenBy(f => f.LineNumber).ToList();
+        return dto;
+    }
+
+    public static string GenerateEngineIni(EngineIniOptions opt, HardwareProfileDto hw)
+    {
+        int pool = Math.Clamp(opt.PoolSizeMb > 0 ? opt.PoolSizeMb : 4096, 1536, 12288);
+        int ioCache = Math.Clamp(opt.IoCacheMb > 0 ? opt.IoCacheMb : 128, 64, 512);
+        double sharpen = Math.Clamp(opt.Sharpen, 0.0, 3.0);
+
+        var sb = new StringBuilder();
+        sb.AppendLine("; Bay9 v1.2.0 Hardware-Tuned UE4.26 Engine.ini for MechWarrior 5: Mercenaries");
+        sb.AppendLine($"; Detected Hardware: {hw.CpuName} ({hw.PhysicalCores}C/{hw.LogicalCores}T) | {hw.GpuName} ({hw.GpuVramMb} MB VRAM) | {hw.SystemRamMb} MB RAM");
+        sb.AppendLine();
+        sb.AppendLine("[/Script/Engine.Engine]");
+        sb.AppendLine("bSmoothFrameRate=False");
+        sb.AppendLine();
+        if (opt.AudioCushion)
+        {
+            sb.AppendLine("[/Script/WindowsTargetPlatform.WindowsTargetSettings]");
+            sb.AppendLine("AudioCallbackBufferFrameSize=2048");
+            sb.AppendLine("AudioNumBuffersToEnqueue=3");
+            sb.AppendLine();
+        }
+        sb.AppendLine("[/Script/Engine.GarbageCollectionSettings]");
+        sb.AppendLine("gc.AllowParallelGC=True");
+        sb.AppendLine("gc.IncrementalBeginDestroyEnabled=True");
+        sb.AppendLine("gc.MultithreadedDestructionEnabled=True");
+        sb.AppendLine("gc.TimeBetweenPurgingPendingKillObjects=60.0");
+        sb.AppendLine();
+        sb.AppendLine("[/Script/Engine.StreamingSettings]");
+        sb.AppendLine("s.AsyncLoadingThreadEnabled=True");
+        sb.AppendLine("s.AsyncLoadingUseFullTimeLimit=False");
+        sb.AppendLine("s.ForceGCAfterLevelStreamedOut=False");
+        sb.AppendLine("s.AsyncLoadingTimeLimit=15.0");
+        sb.AppendLine("s.LevelStreamingActorsUpdateTimeLimit=15.0");
+        sb.AppendLine("s.PriorityAsyncLoadingExtraTime=30.0");
+        sb.AppendLine("s.UnregisterComponentsTimeLimit=5.0");
+        sb.AppendLine($"s.IoDispatcherCacheSizeMB={ioCache}");
+        sb.AppendLine();
+        sb.AppendLine("[/Script/Engine.InputSettings]");
+        sb.AppendLine("bEnableMouseSmoothing=False");
+        sb.AppendLine("bViewAccelerationEnabled=False");
+        sb.AppendLine();
+        sb.AppendLine("[TextureStreaming]");
+        sb.AppendLine("PoolSizeVRAMPercentage=70");
+        sb.AppendLine();
+        sb.AppendLine("[CrashReportClient]");
+        sb.AppendLine("bAgreeToCrashUpload=False");
+        sb.AppendLine("bImplicitSend=False");
+        sb.AppendLine();
+        sb.AppendLine("[SystemSettings]");
+        sb.AppendLine("; Display and Post-Processing");
+        if (opt.VsyncOff) sb.AppendLine("r.VSync=0");
+        if (opt.AllowTearing) sb.AppendLine("r.D3D11.UseAllowTearing=1");
+        if (opt.FilmGrainOff)
+        {
+            sb.AppendLine("r.FilmGrain=0");
+            sb.AppendLine("r.Tonemapper.GrainQuantization=1");
+        }
+        if (opt.ChromaticAberrationOff)
+        {
+            sb.AppendLine("r.SceneColorFringeQuality=0");
+            sb.AppendLine("r.SceneColorFringe.Max=0");
+        }
+        sb.AppendLine("r.MaxAnisotropy=16");
+        sb.AppendLine(string.Format(System.Globalization.CultureInfo.InvariantCulture, "r.Tonemapper.Sharpen={0:0.##}", sharpen));
+        if (opt.MotionBlurOff) sb.AppendLine("r.MotionBlurQuality=0");
+        sb.AppendLine();
+        sb.AppendLine("; Anti-Aliasing (TAA)");
+        sb.AppendLine("r.DefaultFeature.AntiAliasing=2");
+        sb.AppendLine("r.PostProcessAAQuality=4");
+        sb.AppendLine("r.TemporalAACurrentFrameWeight=0.2");
+        sb.AppendLine("r.TemporalAASamples=8");
+        sb.AppendLine("r.TemporalAACatmullRom=0");
+        sb.AppendLine();
+        sb.AppendLine("; Fast Async Loading Without Synchronous Tab Stalls");
+        sb.AppendLine("r.CreateShadersOnLoad=0");
+        sb.AppendLine("niagara.CreateShadersOnLoad=0");
+        sb.AppendLine("r.ShaderPipelineCache.Enabled=1");
+        sb.AppendLine("r.ShaderPipelineCache.StartupMode=1");
+        if (opt.EnablePakCache) sb.AppendLine("pakcache.CachePerPakFile=1");
+        sb.AppendLine($"s.IoDispatcherCacheSizeMB={ioCache}");
+        sb.AppendLine("s.AsyncLoadingUseFullTimeLimit=0");
+        sb.AppendLine("s.AsyncLoadingTimeLimit=15.0");
+        sb.AppendLine("s.PriorityAsyncLoadingExtraTime=30.0");
+        sb.AppendLine("s.ForceGCAfterLevelStreamedOut=0");
+        sb.AppendLine();
+        sb.AppendLine("; Texture Streaming");
+        sb.AppendLine("r.TextureStreaming=1");
+        sb.AppendLine($"r.Streaming.PoolSize={pool}");
+        sb.AppendLine("r.Streaming.UseFixedPoolSize=1");
+        sb.AppendLine("r.Streaming.LimitPoolSizeToVRAM=1");
+        sb.AppendLine("r.Streaming.DefragDynamicBounds=1");
+        sb.AppendLine("r.Streaming.FramesForFullUpdate=5");
+        sb.AppendLine("r.Streaming.MaxTempMemoryAllowed=512");
+        sb.AppendLine("r.Streaming.AmortizeCPUToGPUCopy=1");
+        sb.AppendLine();
+        sb.AppendLine("; Threading and Frame Pacing");
+        sb.AppendLine("r.GTSyncType=0");
+        sb.AppendLine("r.AllowAsyncRenderThreadUpdatesDuringGamethreadUpdates=1");
+        sb.AppendLine("r.OneFrameThreadLag=1");
+        sb.AppendLine("r.FinishCurrentFrame=0");
+        sb.AppendLine("r.RHICmdBypass=0");
+        sb.AppendLine("a.ParallelAnimEvaluation=1");
+        sb.AppendLine("a.ParallelAnimUpdate=1");
+        sb.AppendLine("fx.NiagaraParallelSpawn=1");
+        sb.AppendLine("fx.NiagaraParallelUpdate=1");
+        sb.AppendLine();
+        sb.AppendLine("; Garbage Collection");
+        sb.AppendLine("gc.TimeBetweenPurgingPendingKillObjects=60");
+        sb.AppendLine("gc.IncrementalBeginDestroyEnabled=1");
+        sb.AppendLine("gc.MultithreadedDestructionEnabled=1");
+        sb.AppendLine("gc.AllowParallelGC=1");
+        return sb.ToString().Replace("\r\n", "\n").Replace("\n", "\r\n");
+    }
+
+    public static (string Path, string BackupPath, bool BackupCreated) ApplyEngineIni(string content, string iniPath)
+    {
+        string dir = System.IO.Path.GetDirectoryName(iniPath) ?? "";
+        if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+        string bakPath = iniPath + ".bay9_backup";
+        bool created = false;
+        if (File.Exists(iniPath) && !File.Exists(bakPath))
+        {
+            File.Copy(iniPath, bakPath, overwrite: false);
+            created = true;
+        }
+        if (File.Exists(iniPath))
+        {
+            var attrs = File.GetAttributes(iniPath);
+            if ((attrs & FileAttributes.ReadOnly) != 0) File.SetAttributes(iniPath, attrs & ~FileAttributes.ReadOnly);
+        }
+        string normalized = content.Replace("\r\n", "\n").Replace("\n", "\r\n");
+        File.WriteAllText(iniPath, normalized, new UTF8Encoding(false));
+        return (iniPath, bakPath, created);
+    }
+
+    public static string RestoreEngineIni(string iniPath)
+    {
+        string bakPath = iniPath + ".bay9_backup";
+        if (!File.Exists(bakPath)) throw new FileNotFoundException("No Bay9 Engine.ini backup found to restore.", bakPath);
+        if (File.Exists(iniPath))
+        {
+            var attrs = File.GetAttributes(iniPath);
+            if ((attrs & FileAttributes.ReadOnly) != 0) File.SetAttributes(iniPath, attrs & ~FileAttributes.ReadOnly);
+        }
+        File.Copy(bakPath, iniPath, overwrite: true);
+        return iniPath;
+    }
+}
+
+
+internal sealed class OverlaySettingsDto
+{
+    public bool Enabled { get; set; } = false;
+    public string Corner { get; set; } = "TopRight"; // TopRight, TopLeft, BottomRight, BottomLeft
+    public int OpacityPercent { get; set; } = 90;
+    public string CycleHotkey { get; set; } = "F9";
+    public string CopyHotkey { get; set; } = "F8";
+    public int WarningDays { get; set; } = 365;
+    public int TravelBufferDays { get; set; } = 60;
+    public bool PreviewWhenMw5Closed { get; set; } = false;
+}
+
+internal sealed class OverlaySnapshotDto
+{
+    public string SavePath { get; set; } = "";
+    public string DisplayName { get; set; } = "";
+    public bool HasReputation { get; set; }
+    public int Reputation { get; set; }
+    public SaveCampaignProgressDto CampaignProgress { get; set; } = new();
+    public string SyncedAtUtc { get; set; } = "";
+}
+
+internal sealed class OverlayPriorityItem
+{
+    public string Id { get; set; } = "";
+    public string Title { get; set; } = "";
+    public string Status { get; set; } = "";
+    public string Window { get; set; } = "";
+    public string CountdownLabel { get; set; } = "";
+    public string TravelBufferLabel { get; set; } = "";
+    public string Severity { get; set; } = "ok"; // urgent, warn, info, ok
+    public string TargetSystem { get; set; } = "";
+    public int MinRep { get; set; }
+    public string RepCheckLabel { get; set; } = "";
+    public bool RepReady { get; set; } = true;
+}
+
+internal sealed class OverlaySideQuestDto
+{
+    public string Name { get; set; } = "";
+    public string Region { get; set; } = "";
+    public int MinRep { get; set; } = 1;
+    public string Reward { get; set; } = "";
+    public bool IsNearby { get; set; }
+    public bool RepReady { get; set; } = true;
+}
+
+internal sealed class OverlayNavigatorDto
+{
+    public string CurrentLocation { get; set; } = "Unknown System (Save)";
+    public string CurrentRegion { get; set; } = "";
+    public string ActiveArcId { get; set; } = "base";
+    public string ActiveArcTitle { get; set; } = "Base Campaign";
+    public string ActiveStageName { get; set; } = "Active Campaign Objective";
+    public string TargetSystem { get; set; } = "Inner Sphere";
+    public string TargetRegion { get; set; } = "";
+    public int DoneCount { get; set; }
+    public int TotalCount { get; set; }
+    public int RemainingCount { get; set; }
+    public int CurrentStageIndex { get; set; }
+    public int RepLevel { get; set; } = 1;
+    public int RequiredRep { get; set; } = 1;
+    public bool RepReady { get; set; } = true;
+    public string RepStatusLabel { get; set; } = "Rep Lv 1";
+    public List<OverlaySideQuestDto> NearbySideQuests { get; set; } = new();
+    public int TotalActiveSideQuests { get; set; }
+    public int ExtraSideQuestCount { get; set; }
+    public string NextStageLabel { get; set; } = "Continue current campaign chain";
+    public string NextTimedDlcLabel { get; set; } = "No upcoming timed DLC alerts";
+    public string NextTimedSeverity { get; set; } = "ok";
+}
+
+// Issue/bug is: overlay F9 cycle only toggled between CompactStrip, ExpandedBriefing, and Hidden without a dedicated Tactical Navigator telemetry view.
+// Solution is: add TacticalNavigator as mode 1 in the F9 cycle (CompactStrip -> TacticalNavigator -> ExpandedBriefing -> Hidden).
+internal enum OverlayDisplayMode
+{
+    CompactStrip = 0,
+    TacticalNavigator = 1,
+    ExpandedBriefing = 2,
+    Hidden = 3
+}
+
+internal static class LiveOverlayService
+{
+    private static readonly object StateLock = new();
+    private static OverlaySettingsDto _settings = new();
+    private static OverlaySnapshotDto? _snapshot;
+    private static List<OverlayPriorityItem> _cachedItems = new();
+    private static OverlayNavigatorDto _cachedNavigator = new();
+    private static OverlayDisplayMode _mode = OverlayDisplayMode.CompactStrip;
+
+    private sealed record ArcStageDef(string Name, string TargetSystem, string Region, int MinRep, string[] Tokens);
+    private sealed record SideQuestDef(string Name, string Region, int MinRep, string Reward, string[] Tokens);
+
+    // Issue/bug is: Base + DLC 1-9 mission stage lists and High Reward Quest metadata lived only in mw5_decoder.html JavaScript, so the native C# overlay could not compute mission counts, active targets, or nearby side quests.
+    // Solution is: mirror the Base + DLC 1-9 stage chains and High Reward Quest / Hero Chain catalog directly in LiveOverlayService for fast cached evaluation on save sync.
+    private static readonly Dictionary<string, (string ShortTitle, ArcStageDef[] Stages)> ArcStageCatalog = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["base"] = ("Base Campaign", new[]
+        {
+            new ArcStageDef("Act 1: First Strike (A1M1)", "De Berry (Federated Suns)", "Federated Suns", 1, new[] { "Act 1, Mission 1", "A1M1", "ResolveAct1", "Act 1 Complete", "Act1_Complete" }),
+            new ArcStageDef("Act 1: Extraction (A1M2)", "Federated Suns Border", "Federated Suns", 2, new[] { "Act 1, Mission 2", "A1M2", "ResolveAct1", "Act 1 Complete", "Act1_Complete" }),
+            new ArcStageDef("Act 1: Wrecking Crew (A1M3)", "Federated Suns Border", "Federated Suns", 3, new[] { "Act 1, Mission 3", "A1M3", "ResolveAct1", "Act 1 Complete", "Act1_Complete" }),
+            new ArcStageDef("Act 1: Blackout (A1M4)", "De Berry / Davion Border", "Federated Suns", 4, new[] { "Act 1, Mission 4", "A1M4", "ResolveAct1", "Act 1 Complete", "Act1_Complete" }),
+            new ArcStageDef("Act 2: Reckoning", "Capellan Border (Liao Space)", "Capellan Confederation", 5, new[] { "Act 2, Mission 1", "A2M1", "Reckoning", "ResolveAct2", "Act2_Complete" }),
+            new ArcStageDef("Act 2: Distress Call", "Capellan / FWL Border", "Capellan Confederation", 7, new[] { "Act 2, Mission 2", "A2M2", "Distress", "ResolveAct2", "Act2_Complete" }),
+            new ArcStageDef("Act 2: Lock & Load / Last Stand", "FWL & Kurita Border", "Draconis Combine", 9, new[] { "Act 2, Mission 3", "A2M3", "Act 2, Mission 4", "ResolveAct2", "Act2_Complete" }),
+            new ArcStageDef("Act 3: The Crucible (Finale)", "Draconis Combine / Periphery", "Draconis Combine", 12, new[] { "Act 3", "Crucible", "ResolveAct3", "A3MFinal_Complete", "CampaignComplete" })
+        }),
+        ["dlc1"] = ("DLC 1: Heroes", new[]
+        {
+            new ArcStageDef("Cantina Network Unlock", "Any Industrial Hub", "Inner Sphere", 3, new[] { "Cantina", "Heroes" })
+        }),
+        ["dlc2"] = ("DLC 2: Kestrel Lancers", new[]
+        {
+            new ArcStageDef("Prologue: Operation GALAHAD", "Federated Suns (Priority)", "Federated Suns", 7, new[] { "Galahad", "Kestrel_Prologue" }),
+            new ArcStageDef("Act 1: Tigress & Sarna Assault", "Capellan Frontline", "Capellan Confederation", 9, new[] { "Tigress", "Sarna", "Kestrel_Act1" }),
+            new ArcStageDef("Act 2 & 3: Battle of Tikonov", "Tikonov (Capellan Space)", "Capellan Confederation", 11, new[] { "Tikonov", "Kestrel_Complete", "DLC2_Complete" })
+        }),
+        ["dlc3"] = ("DLC 3: Call to Arms", new[]
+        {
+            new ArcStageDef("Call to Arms - Part 1", "Skye Region (Lyran Space)", "Lyran Commonwealth", 5, new[] { "CallToArms_1", "CallToArms_M1" }),
+            new ArcStageDef("Call to Arms - Part 2", "Skye Region (Lyran Space)", "Lyran Commonwealth", 5, new[] { "CallToArms_2", "CallToArms_M2" }),
+            new ArcStageDef("Call to Arms - Part 3", "Skye Region (Lyran Space)", "Lyran Commonwealth", 6, new[] { "CallToArms_3", "CallToArms_M3" }),
+            new ArcStageDef("Call to Arms - Part 4", "Skye Region (Lyran Space)", "Lyran Commonwealth", 6, new[] { "CallToArms_4", "CallToArms_M4" }),
+            new ArcStageDef("Call to Arms - Part 5", "Skye Region (Lyran Space)", "Lyran Commonwealth", 7, new[] { "CallToArms_5", "CallToArms_Complete", "DLC3_Complete" })
+        }),
+        ["dlc4"] = ("DLC 4: Rasalhague", new[]
+        {
+            new ArcStageDef("Independence Prologue & Act 1", "Free Rasalhague Republic", "Free Rasalhague Republic", 9, new[] { "Rasalhague_Act1", "Rasalhague_Prologue" }),
+            new ArcStageDef("Act 2: Ronin War Finale", "Rasalhague / Kurita Border", "Free Rasalhague Republic", 11, new[] { "Ronin", "Rasalhague_Complete", "DLC4_Complete" })
+        }),
+        ["dlc5"] = ("DLC 5: Dragon's Gambit", new[]
+        {
+            new ArcStageDef("War of 3039 Campaign (15 Missions)", "Draconis Combine", "Draconis Combine", 12, new[] { "DragonGambit", "DLC5_Complete" })
+        }),
+        ["dlc6"] = ("DLC 6: Solaris Showdown", new[]
+        {
+            new ArcStageDef("Solaris VII Championship & Coup", "Solaris VII (Lyran Space)", "Lyran Commonwealth", 10, new[] { "Solaris_Complete", "DLC6_Complete" })
+        }),
+        ["dlc7"] = ("DLC 7: Shadow of Kerensky", new[]
+        {
+            new ArcStageDef("Prologue: Hunting Party", "Alleghe / Rasalhague", "Free Rasalhague Republic", 13, new[] { "HuntingParty", "Kerensky_Prologue" }),
+            new ArcStageDef("Clan Invasion Segments 1-3", "Northern Clan Corridors", "Free Rasalhague Republic", 14, new[] { "Kerensky_Complete", "DLC7_Complete" })
+        }),
+        ["dlc8"] = ("DLC 8: Chaos Reign", new[]
+        {
+            new ArcStageDef("Chaos Reign Campaign", "Inner Sphere / Clan Front", "Inner Sphere", 14, new[] { "ChaosReign_Complete", "DLC8_Complete" })
+        }),
+        ["dlc9"] = ("DLC 9: Ashes & Ascension", new[]
+        {
+            new ArcStageDef("Ashes & Ascension Offensive", "Northern Clan Frontlines", "Inner Sphere", 15, new[] { "Ashes_Complete", "DLC9_Complete" })
+        })
+    };
+
+    private static readonly SideQuestDef[] SideQuestCatalog =
+    {
+        new("Bow and Arrow", "Free Worlds League", 7, "Hero Archer ARC-AGC", new[] { "BowAndArrow", "Bow and Arrow", "Agincourt" }),
+        new("X Marks the Spot", "Periphery Border", 9, "Hero Corsair COR-PVT", new[] { "XMarksTheSpot", "X Marks the Spot", "Privateer" }),
+        new("Crimson Crusade", "Draconis Combine", 7, "Hero Dragon DRG-SDW", new[] { "CrimsonCrusade", "Crimson Crusade", "Sidewinder" }),
+        new("Bring Her Home", "Federated Suns", 10, "Hero Victor VTR-BSK", new[] { "BringHerHome", "Bring Her Home", "Basilisk" }),
+        new("Stop the Launch", "Lyran Commonwealth", 12, "Hero King Crab KGC-CAR", new[] { "StopTheLaunch", "Stop the Launch", "Carapace" }),
+        new("Hazing of the Weak", "Capellan Confederation", 10, "Hero Orion ON1-YAJ", new[] { "HazingOfTheWeak", "Hazing of the Weak" }),
+        new("A Legend Reborn", "Lyran Commonwealth", 8, "Hero Rifleman RFL-DNA", new[] { "LegendReborn", "A Legend Reborn", "Diana" }),
+        new("Call to Arms (Skye)", "Lyran Commonwealth", 5, "Hatchetman HCT-3F & Melee", new[] { "CallToArms", "Call to Arms", "Skye" }),
+        new("Solaris VII Arena", "Solaris VII (Lyran Space)", 4, "Arena Fame & Hero Mechs", new[] { "Solaris VII Arena", "SolarisArena", "Arena" }),
+        new("Gather The Elite", "Inner Sphere", 4, "High-Tier Pilot & Gear Chain", new[] { "Gather The Elite", "GatherTheElite" }),
+        new("Workers Rebellion", "Federated Suns", 4, "Early Story Cluster & Salvage", new[] { "WorkersRebellion", "Workers Rebellion" }),
+        new("Operation Snowshoe", "Lyran Commonwealth", 5, "High Reward Quest Salvage", new[] { "Snowshoe" }),
+        new("Operation Mist", "Capellan Confederation", 5, "High Reward Quest Salvage", new[] { "Mist" }),
+        new("Operation Chainsaw", "Federated Suns", 5, "High Reward Quest Salvage", new[] { "Chainsaw" }),
+        new("Operation Adder", "Draconis Combine", 6, "High Reward Quest Salvage", new[] { "Adder" })
+    };
+    private static string _saveRootDir = "";
+    private static FileSystemWatcher? _watcher;
+    private static System.Threading.Timer? _debounceTimer;
+    private static string? _pendingSavePath;
+    private static Thread? _uiThread;
+    private static Bay9OverlayForm? _form;
+    private static bool _initialized;
+    private static bool _overlayVisible;
+    private static bool _attachedToMw5;
+    private static string _hotkeyWarning = "";
+    private static string _lastCopyToast = "";
+    private static DateTime _lastCopyToastUntilUtc = DateTime.MinValue;
+    private static long _renderVersion = 1;
+
+    // Issue/bug is: MW5 saves store Reputation as cumulative XP while DLC recommendations use Rep Level 1 to 15.
+    // Solution is: share a deterministic RepXpToLevel helper across LiveOverlayService and Bay9OverlayForm.
+    public static int RepXpToLevel(int rawVal)
+    {
+        if (rawVal <= 15) return Math.Max(1, rawVal);
+        int[] thresholds = { 0, 150, 450, 850, 1350, 1950, 2650, 3450, 4350, 5350, 6450, 7650, 8950, 10350, 11850 };
+        int lvl = 1;
+        for (int i = 0; i < thresholds.Length; i++)
+        {
+            if (rawVal >= thresholds[i]) lvl = i + 1;
+        }
+        return Math.Min(15, lvl);
+    }
+
+    private static readonly Dictionary<string, (string TargetSystem, int MinRep)> DlcMeta = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["base"] = ("De Berry / Davion Border", 1),
+        ["dlc1"] = ("Any Industrial Hub", 3),
+        ["dlc2"] = ("Federated Suns (Priority Transmission)", 7),
+        ["dlc3"] = ("Lyran Commonwealth / Skye Region", 5),
+        ["dlc4"] = ("Free Rasalhague Republic", 9),
+        ["dlc5"] = ("Draconis Combine", 12),
+        ["dlc6"] = ("Solaris VII (Lyran Space)", 10),
+        ["dlc7"] = ("Alleghe / Free Rasalhague Republic", 13),
+        ["dlc8"] = ("Inner Sphere / Clan Front", 14),
+        ["dlc9"] = ("Northern Clan Frontlines", 15)
+    };
+
+    private static string GetSettingsPath()
+    {
+        string dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Bay9");
+        Directory.CreateDirectory(dir);
+        return Path.Combine(dir, "overlay_settings.json");
+    }
+
+    public static void Initialize(string saveRootDir)
+    {
+        lock (StateLock)
+        {
+            if (_initialized) return;
+            _initialized = true;
+            _saveRootDir = saveRootDir ?? "";
+            LoadSettingsLocked();
+        }
+        StartSaveWatcher();
+        EnsureUiThreadRunning();
+        // Issue/bug is: scanning SaveGames synchronously in Initialize delayed Bay9 startup on large save folders.
+        // Solution is: load the newest campaign save asynchronously in the background and repaint once ready.
+        _ = Task.Run(TryLoadNewestSave);
+    }
+
+    public static bool ShouldKeepAppAlive()
+    {
+        lock (StateLock)
+        {
+            if (!_settings.Enabled) return false;
+            if (_settings.PreviewWhenMw5Closed) return true;
+        }
+        return Mw5SaveService.IsMw5Running();
+    }
+
+    public static void NotifyLoadedSave(SaveLoadResponse loaded)
+    {
+        if (loaded == null) return;
+        lock (StateLock)
+        {
+            _snapshot = new OverlaySnapshotDto
+            {
+                SavePath = loaded.SavePath,
+                DisplayName = string.IsNullOrWhiteSpace(loaded.DisplayName) ? loaded.FileName : loaded.DisplayName,
+                HasReputation = loaded.HasReputation,
+                Reputation = loaded.Reputation,
+                CampaignProgress = loaded.CampaignProgress ?? new SaveCampaignProgressDto(),
+                SyncedAtUtc = DateTime.UtcNow.ToString("yyyy-MM-dd HH:mm:ss 'UTC'")
+            };
+            RebuildPriorityCacheLocked();
+            _renderVersion++;
+        }
+        EnsureWatchingSaveDirectory(loaded.SavePath);
+        RequestRepaint();
+    }
+
+    private static void EnsureWatchingSaveDirectory(string savePath)
+    {
+        // Issue/bug is: FileSystemWatcher only monitored the default LocalAppData SaveGames path, missing saves opened from custom or alternate platform folders.
+        // Solution is: retarget the watcher to the loaded save's directory whenever it lies outside the current watched root.
+        try
+        {
+            string? dir = Path.GetDirectoryName(savePath);
+            if (string.IsNullOrWhiteSpace(dir) || !Directory.Exists(dir)) return;
+            string fullDir = Path.GetFullPath(dir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            bool needsRetarget = false;
+            lock (StateLock)
+            {
+                string curRoot = string.IsNullOrWhiteSpace(_saveRootDir) ? "" : Path.GetFullPath(_saveRootDir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+                if (string.IsNullOrEmpty(curRoot) || !fullDir.StartsWith(curRoot, StringComparison.OrdinalIgnoreCase))
+                {
+                    _saveRootDir = fullDir;
+                    needsRetarget = true;
+                }
+            }
+            if (needsRetarget) StartSaveWatcher();
+        }
+        catch { }
+    }
+
+    public static object GetStatus()
+    {
+        bool mw5Running = Mw5SaveService.IsMw5Running();
+        lock (StateLock)
+        {
+            var top = _cachedItems.FirstOrDefault();
+            return new
+            {
+                Settings = CloneSettings(_settings),
+                Mw5Running = mw5Running,
+                OverlayVisible = _overlayVisible,
+                AttachedToMw5 = _attachedToMw5,
+                HotkeyWarning = _hotkeyWarning,
+                DisplayMode = _mode.ToString(),
+                LastSaveName = _snapshot?.DisplayName ?? "",
+                LastSyncedUtc = _snapshot?.SyncedAtUtc ?? "",
+                CurrentDate = _snapshot?.CampaignProgress?.CurrentDateDisplay ?? "No save synced",
+                PrioritySummary = top == null ? "No upcoming timed DLC alert" : $"{top.Title}: {top.CountdownLabel}",
+                PriorityTarget = !string.IsNullOrWhiteSpace(_cachedNavigator.TargetSystem) ? _cachedNavigator.TargetSystem : (top?.TargetSystem ?? ""),
+                CurrentLocation = _cachedNavigator.CurrentLocation,
+                ActiveTarget = _cachedNavigator.TargetSystem,
+                StoryProgress = _cachedNavigator.TotalCount > 0 ? $"{_cachedNavigator.DoneCount}/{_cachedNavigator.TotalCount} Done" : "",
+                NearbySideQuestCount = _cachedNavigator.TotalActiveSideQuests
+            };
+        }
+    }
+
+    public static object UpdateSettings(OverlaySettingsDto incoming)
+    {
+        if (incoming == null) incoming = new OverlaySettingsDto();
+        lock (StateLock)
+        {
+            _settings.Enabled = incoming.Enabled;
+            _settings.Corner = NormalizeCorner(incoming.Corner);
+            _settings.OpacityPercent = Math.Clamp(incoming.OpacityPercent, 55, 100);
+            string cyc = NormalizeHotkey(incoming.CycleHotkey, "F9");
+            string cpy = NormalizeHotkey(incoming.CopyHotkey, "F8");
+            if (cyc.Equals(cpy, StringComparison.OrdinalIgnoreCase))
+            {
+                cpy = cyc.Equals("F9", StringComparison.OrdinalIgnoreCase) ? "F8" : "F9";
+            }
+            _settings.CycleHotkey = cyc;
+            _settings.CopyHotkey = cpy;
+            _settings.WarningDays = Math.Clamp(incoming.WarningDays, 30, 730);
+            _settings.TravelBufferDays = Math.Clamp(incoming.TravelBufferDays, 15, 180);
+            _settings.PreviewWhenMw5Closed = incoming.PreviewWhenMw5Closed;
+            if (_settings.Enabled && _mode == OverlayDisplayMode.Hidden)
+            {
+                _mode = OverlayDisplayMode.CompactStrip;
+            }
+            RebuildPriorityCacheLocked();
+            _renderVersion++;
+            SaveSettingsLocked();
+        }
+        EnsureUiThreadRunning();
+        ApplySettingsToForm();
+        return GetStatus();
+    }
+
+    public static object CycleMode()
+    {
+        lock (StateLock)
+        {
+            _mode = _mode switch
+            {
+                OverlayDisplayMode.CompactStrip => OverlayDisplayMode.TacticalNavigator,
+                OverlayDisplayMode.TacticalNavigator => OverlayDisplayMode.ExpandedBriefing,
+                OverlayDisplayMode.ExpandedBriefing => OverlayDisplayMode.Hidden,
+                _ => OverlayDisplayMode.CompactStrip
+            };
+            _renderVersion++;
+        }
+        ApplySettingsToForm();
+        return GetStatus();
+    }
+
+    public static void Shutdown()
+    {
+        try { _watcher?.Dispose(); } catch { }
+        try { _debounceTimer?.Dispose(); } catch { }
+        Bay9OverlayForm? f;
+        lock (StateLock) { f = _form; }
+        if (f != null && !f.IsDisposed)
+        {
+            try
+            {
+                if (f.IsHandleCreated) f.BeginInvoke(new Action(() => f.Close()));
+                else f.Close();
+            }
+            catch { }
+        }
+    }
+
+    internal static (OverlaySettingsDto Settings, OverlaySnapshotDto? Snapshot, OverlayDisplayMode Mode, List<OverlayPriorityItem> Items, OverlayNavigatorDto Navigator, string CopyToast, long RenderVersion) GetRenderState()
+    {
+        lock (StateLock)
+        {
+            string toast = DateTime.UtcNow <= _lastCopyToastUntilUtc ? _lastCopyToast : "";
+            return (CloneSettings(_settings), _snapshot, _mode, _cachedItems, _cachedNavigator, toast, _renderVersion);
+        }
+    }
+
+    internal static void ReportVisibility(bool visible, bool attachedToMw5, string hotkeyWarning)
+    {
+        lock (StateLock)
+        {
+            _overlayVisible = visible;
+            _attachedToMw5 = attachedToMw5;
+            _hotkeyWarning = hotkeyWarning ?? "";
+        }
+    }
+
+    internal static void HandleCycleHotkey()
+    {
+        CycleMode();
+    }
+
+    internal static string HandleCopyTargetHotkey()
+    {
+        string target = "";
+        lock (StateLock)
+        {
+            // Issue/bug is: F8 Copy Target only copied the top timed DLC region even when an active campaign or DLC mission target was in focus.
+            // Solution is: copy the active Tactical Navigator target first, falling back to the top timed DLC target when unavailable.
+            var top = _cachedItems.FirstOrDefault();
+            target = !string.IsNullOrWhiteSpace(_cachedNavigator.TargetSystem) && !_cachedNavigator.TargetSystem.Equals("Inner Sphere", StringComparison.OrdinalIgnoreCase)
+                ? _cachedNavigator.TargetSystem
+                : (top?.TargetSystem ?? _cachedNavigator.TargetSystem ?? "");
+            if (!string.IsNullOrWhiteSpace(target))
+            {
+                _lastCopyToast = $"COPIED TARGET: {target}";
+                _lastCopyToastUntilUtc = DateTime.UtcNow.AddSeconds(2.5);
+                _renderVersion++;
+            }
+        }
+        RequestRepaint();
+        return target;
+    }
+
+    private static void RebuildPriorityCacheLocked()
+    {
+        var result = new List<OverlayPriorityItem>();
+        var cp = _snapshot?.CampaignProgress;
+        if (cp?.DlcPathways == null || cp.DlcPathways.Count == 0)
+        {
+            _cachedItems = result;
+            _cachedNavigator = new OverlayNavigatorDto();
+            return;
+        }
+        int rep = _snapshot?.Reputation ?? 0;
+        bool hasRep = _snapshot?.HasReputation ?? false;
+        int bufDays = _settings.TravelBufferDays;
+
+        foreach (var d in cp.DlcPathways)
+        {
+            if (d == null) continue;
+            if (d.Status.Equals("Completed", StringComparison.OrdinalIgnoreCase)) continue;
+            if (d.Status.Equals("Missed", StringComparison.OrdinalIgnoreCase)) continue;
+            bool isTimed = d.HasExpiry || d.DaysToTrigger.HasValue || d.DaysToDeadline.HasValue;
+            if (!isTimed) continue;
+
+            // Issue/bug is: ternary mixing named tuple m with unnamed ("Inner Sphere", 1) erases tuple element names in C# (CS1061).
+            // Solution is: explicitly type the tuple variable with TargetSystem and MinRep element names.
+            (string TargetSystem, int MinRep) meta = DlcMeta.TryGetValue(d.Id, out var m) ? m : (TargetSystem: "Inner Sphere", MinRep: 1);
+            // Issue/bug is: LiveOverlayService compared raw MW5 Reputation XP (such as 875) directly against MinRep Level (1 to 15).
+            // Solution is: convert raw Reputation XP to MW5 Rep Level 1 to 15 via RepXpToLevel before comparing and formatting RepCheckLabel.
+            int repLevel = RepXpToLevel(rep);
+            bool repReady = !hasRep || repLevel >= meta.MinRep;
+            string repLbl = hasRep
+                ? (repReady ? $"Rep Lv {repLevel}/{meta.MinRep} OK" : $"Rep Lv {repLevel}/{meta.MinRep} LOW")
+                : $"Rec. Rep {meta.MinRep}+";
+
+            string countdown;
+            string travelLbl;
+            string sev;
+
+            if ((d.Status.Equals("Available", StringComparison.OrdinalIgnoreCase) || d.Status.Equals("Active", StringComparison.OrdinalIgnoreCase)) && d.DaysToDeadline.HasValue)
+            {
+                int left = d.DaysToDeadline.Value;
+                countdown = left <= 0 ? "EXPIRES TODAY" : $"OPEN: {left}d LEFT";
+                if (left <= 30)
+                {
+                    sev = "urgent";
+                    travelLbl = "CRITICAL: ACCEPT BEFORE JUMPING";
+                }
+                else if (left <= bufDays)
+                {
+                    sev = "warn";
+                    travelLbl = $"TRAVEL BUFFER <= {bufDays}d";
+                }
+                else
+                {
+                    sev = "info";
+                    travelLbl = "WINDOW OPEN (CHECK JUMPS)";
+                }
+            }
+            else if (d.DaysToTrigger.HasValue)
+            {
+                int dt = d.DaysToTrigger.Value;
+                if (dt <= 0)
+                {
+                    countdown = "TRIGGER ACTIVE";
+                    sev = "info";
+                    travelLbl = "CHECK TRANSMISSIONS";
+                }
+                else
+                {
+                    countdown = $"IN {dt}d";
+                    if (dt <= 30)
+                    {
+                        sev = "urgent";
+                        travelLbl = "IMMINENT: FINISH REPAIRS";
+                    }
+                    else if (dt <= 90)
+                    {
+                        sev = "warn";
+                        travelLbl = "PREP LANCES & TRANSIT";
+                    }
+                    else if (dt <= _settings.WarningDays)
+                    {
+                        sev = "info";
+                        travelLbl = "EARLY WARNING WINDOW";
+                    }
+                    else
+                    {
+                        sev = "ok";
+                        travelLbl = "ON TRACK";
+                    }
+                }
+            }
+            else
+            {
+                countdown = string.IsNullOrWhiteSpace(d.Countdown) ? d.Status : d.Countdown;
+                sev = "ok";
+                travelLbl = "NO HARD EXPIRY";
+            }
+
+            result.Add(new OverlayPriorityItem
+            {
+                Id = d.Id,
+                Title = d.Title,
+                Status = d.Status,
+                Window = d.Window,
+                CountdownLabel = countdown,
+                TravelBufferLabel = travelLbl,
+                Severity = sev,
+                TargetSystem = meta.TargetSystem,
+                MinRep = meta.MinRep,
+                RepCheckLabel = repLbl,
+                RepReady = repReady
+            });
+        }
+
+        _cachedItems = result
+            .OrderBy(x => x.Severity == "urgent" ? 0 : x.Severity == "warn" ? 1 : x.Severity == "info" ? 2 : 3)
+            .ThenBy(x =>
+            {
+                var src = cp.DlcPathways.FirstOrDefault(p => p.Id == x.Id);
+                if (src == null) return 999999;
+                if (src.DaysToDeadline.HasValue && (src.Status == "Available" || src.Status == "Active")) return src.DaysToDeadline.Value;
+                if (src.DaysToTrigger.HasValue) return 10000 + src.DaysToTrigger.Value;
+                return 999999;
+            })
+            .ToList();
+
+        RebuildNavigatorCacheLocked(cp, rep, hasRep);
+    }
+
+    // Issue/bug is: overlay lacked unified 5-part tactical navigation (current system, active destination, story mission counter, nearby side quests, and two-line lookahead).
+    // Solution is: compute and cache OverlayNavigatorDto on every save sync from HistoryEvents, ActiveObjectives, TrackedObjective, and DlcPathways.
+    private static void RebuildNavigatorCacheLocked(SaveCampaignProgressDto cp, int rawRep, bool hasRep)
+    {
+        int repLevel = hasRep ? RepXpToLevel(rawRep) : 1;
+        var nav = new OverlayNavigatorDto
+        {
+            RepLevel = repLevel,
+            CurrentRegion = cp.CurrentRegion ?? ""
+        };
+
+        if (!string.IsNullOrWhiteSpace(cp.CurrentSystemName))
+        {
+            nav.CurrentLocation = !string.IsNullOrWhiteSpace(cp.CurrentRegion)
+                ? $"{cp.CurrentSystemName} ({cp.CurrentRegion})"
+                : cp.CurrentSystemName;
+        }
+        else
+        {
+            nav.CurrentLocation = "Unknown System (Save)";
+        }
+
+        // 1. Choose active primary arc: Active/Available timed DLC in window -> Active Base Campaign -> next active/available DLC
+        DlcPathwayDto? activeArc = cp.DlcPathways.FirstOrDefault(d =>
+            d.HasExpiry && (d.Status.Equals("Active", StringComparison.OrdinalIgnoreCase) || d.Status.Equals("Available", StringComparison.OrdinalIgnoreCase)));
+        activeArc ??= cp.DlcPathways.FirstOrDefault(d =>
+            d.Id.Equals("base", StringComparison.OrdinalIgnoreCase) && !d.Status.Equals("Completed", StringComparison.OrdinalIgnoreCase));
+        activeArc ??= cp.DlcPathways.FirstOrDefault(d =>
+            d.Status.Equals("Active", StringComparison.OrdinalIgnoreCase) || d.Status.Equals("Available", StringComparison.OrdinalIgnoreCase));
+        activeArc ??= cp.DlcPathways.FirstOrDefault();
+
+        string arcId = activeArc?.Id ?? "base";
+        nav.ActiveArcId = arcId;
+
+        var history = cp.HistoryEvents ?? new List<string>();
+        var activeObjs = cp.ActiveObjectives ?? new List<string>();
+        string tracked = cp.TrackedObjective ?? "";
+
+        bool MatchesAnyToken(IEnumerable<string> pool, string[] tokens) =>
+            pool.Any(item => tokens.Any(t => item.Contains(t, StringComparison.OrdinalIgnoreCase)));
+
+        if (ArcStageCatalog.TryGetValue(arcId, out var arcEntry))
+        {
+            nav.ActiveArcTitle = arcEntry.ShortTitle;
+            var stages = arcEntry.Stages;
+            nav.TotalCount = stages.Length;
+
+            bool act1Done = history.Any(e => e.Contains("Act1_Complete", StringComparison.OrdinalIgnoreCase) || e.Contains("ResolveAct1", StringComparison.OrdinalIgnoreCase))
+                || (activeArc?.Countdown?.Contains("Act 1 Complete", StringComparison.OrdinalIgnoreCase) ?? false);
+            bool act2Done = history.Any(e => e.Contains("Act2_Complete", StringComparison.OrdinalIgnoreCase) || e.Contains("ResolveAct2", StringComparison.OrdinalIgnoreCase));
+            bool arcCompleted = activeArc?.Status.Equals("Completed", StringComparison.OrdinalIgnoreCase) ?? false;
+
+            int done = 0;
+            int activeIdx = -1;
+            for (int i = 0; i < stages.Length; i++)
+            {
+                var st = stages[i];
+                bool isDone = arcCompleted;
+                if (!isDone && arcId.Equals("base", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (i <= 3 && act1Done) isDone = true;
+                    else if (i <= 6 && act2Done) isDone = true;
+                }
+                if (!isDone && MatchesAnyToken(history, st.Tokens))
+                {
+                    isDone = true;
+                }
+                if (isDone)
+                {
+                    done++;
+                }
+                else if (activeIdx < 0)
+                {
+                    activeIdx = i;
+                }
+            }
+
+            // If an explicit tracked or active objective matches a later undone stage, elevate that stage as current
+            for (int i = 0; i < stages.Length; i++)
+            {
+                if (!string.IsNullOrWhiteSpace(tracked) && stages[i].Tokens.Any(t => tracked.Contains(t, StringComparison.OrdinalIgnoreCase)))
+                {
+                    if (i >= done) activeIdx = i;
+                    break;
+                }
+            }
+
+            if (activeIdx < 0) activeIdx = Math.Max(0, stages.Length - 1);
+            nav.DoneCount = done;
+            nav.RemainingCount = Math.Max(0, stages.Length - done);
+            nav.CurrentStageIndex = activeIdx;
+
+            var curStage = stages[activeIdx];
+            nav.ActiveStageName = done >= stages.Length ? $"{arcEntry.ShortTitle} Complete" : curStage.Name;
+            nav.TargetSystem = curStage.TargetSystem;
+            nav.TargetRegion = curStage.Region;
+            nav.RequiredRep = curStage.MinRep;
+            nav.RepReady = !hasRep || repLevel >= curStage.MinRep;
+            nav.RepStatusLabel = hasRep
+                ? (nav.RepReady ? $"Rep Lv {repLevel}/{curStage.MinRep} OK" : $"Rep Lv {repLevel}/{curStage.MinRep} LOW")
+                : $"Rec. Rep {curStage.MinRep}+";
+
+            if (activeIdx + 1 < stages.Length)
+            {
+                var nextSt = stages[activeIdx + 1];
+                nav.NextStageLabel = $"{nextSt.Name} ({nextSt.Region}, Rep {nextSt.MinRep}+)";
+            }
+            else
+            {
+                nav.NextStageLabel = $"Finale of {arcEntry.ShortTitle} (Rep {curStage.MinRep}+)";
+            }
+        }
+        else
+        {
+            nav.ActiveArcTitle = activeArc?.Title ?? "Campaign";
+            nav.ActiveStageName = activeArc?.Status ?? "Active";
+            nav.TargetSystem = DlcMeta.TryGetValue(arcId, out var dm) ? dm.TargetSystem : "Inner Sphere";
+            nav.TargetRegion = nav.TargetSystem;
+            nav.DoneCount = 0;
+            nav.TotalCount = 1;
+            nav.RemainingCount = 1;
+        }
+
+        // 2. Match ActiveObjectives against SideQuestCatalog and filter/rank by current or target region
+        var matchedQuests = new List<OverlaySideQuestDto>();
+        var seenNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        bool IsRegionMatch(string questRegion)
+        {
+            if (string.IsNullOrWhiteSpace(questRegion)) return false;
+            if (questRegion.Equals("Inner Sphere", StringComparison.OrdinalIgnoreCase)) return true;
+            if (!string.IsNullOrWhiteSpace(nav.CurrentRegion) && questRegion.Contains(nav.CurrentRegion, StringComparison.OrdinalIgnoreCase)) return true;
+            if (!string.IsNullOrWhiteSpace(nav.TargetRegion) && questRegion.Contains(nav.TargetRegion, StringComparison.OrdinalIgnoreCase)) return true;
+            if (!string.IsNullOrWhiteSpace(nav.TargetSystem) && nav.TargetSystem.Contains(questRegion, StringComparison.OrdinalIgnoreCase)) return true;
+            return false;
+        }
+
+        foreach (string rawObj in activeObjs)
+        {
+            if (string.IsNullOrWhiteSpace(rawObj)) continue;
+            // Skip main campaign Act 1/2/3 step tokens already tracked in the main arc bar
+            if (rawObj.Contains("Main Campaign", StringComparison.OrdinalIgnoreCase)
+                || rawObj.Contains("ResolveAct", StringComparison.OrdinalIgnoreCase)
+                || rawObj.StartsWith("A1M", StringComparison.OrdinalIgnoreCase)
+                || rawObj.StartsWith("A2M", StringComparison.OrdinalIgnoreCase)
+                || rawObj.StartsWith("A3M", StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            SideQuestDef? def = SideQuestCatalog.FirstOrDefault(q =>
+                q.Tokens.Any(t => rawObj.Contains(t, StringComparison.OrdinalIgnoreCase)));
+
+            if (def != null)
+            {
+                if (!seenNames.Add(def.Name)) continue;
+                matchedQuests.Add(new OverlaySideQuestDto
+                {
+                    Name = def.Name,
+                    Region = def.Region,
+                    MinRep = def.MinRep,
+                    Reward = def.Reward,
+                    IsNearby = IsRegionMatch(def.Region),
+                    RepReady = !hasRep || repLevel >= def.MinRep
+                });
+            }
+            else if (rawObj.Length >= 3 && rawObj.Length <= 48 && !rawObj.Contains("Tutorial", StringComparison.OrdinalIgnoreCase))
+            {
+                string clean = rawObj.Replace("StoryCluster_", "").Replace("Story Cluster ", "").Replace("_Prompt", "").Replace('_', ' ').Trim();
+                if (clean.Length < 3 || !seenNames.Add(clean)) continue;
+                string fallbackRegion = !string.IsNullOrWhiteSpace(nav.CurrentRegion) ? nav.CurrentRegion : nav.TargetRegion;
+                if (string.IsNullOrWhiteSpace(fallbackRegion)) fallbackRegion = "Inner Sphere";
+                matchedQuests.Add(new OverlaySideQuestDto
+                {
+                    Name = clean,
+                    Region = fallbackRegion,
+                    MinRep = Math.Max(1, Math.Min(repLevel, 5)),
+                    Reward = "Active Side Objective",
+                    IsNearby = true,
+                    RepReady = true
+                });
+            }
+        }
+
+        var orderedQuests = matchedQuests
+            .OrderByDescending(q => q.IsNearby)
+            .ThenByDescending(q => q.RepReady)
+            .ThenBy(q => q.MinRep)
+            .ToList();
+
+        nav.TotalActiveSideQuests = orderedQuests.Count;
+        nav.NearbySideQuests = orderedQuests.Take(3).ToList();
+        nav.ExtraSideQuestCount = Math.Max(0, orderedQuests.Count - nav.NearbySideQuests.Count);
+
+        // 3. Build Next Timed DLC Horizon line from _cachedItems
+        var topTimed = _cachedItems.FirstOrDefault();
+        if (topTimed != null)
+        {
+            nav.NextTimedDlcLabel = $"{topTimed.Title}: {topTimed.CountdownLabel} | {topTimed.TravelBufferLabel} | {topTimed.RepCheckLabel}";
+            nav.NextTimedSeverity = topTimed.Severity;
+        }
+        else
+        {
+            nav.NextTimedDlcLabel = "No upcoming timed DLC windows";
+            nav.NextTimedSeverity = "ok";
+        }
+
+        _cachedNavigator = nav;
+    }
+
+    private static void StartSaveWatcher()
+    {
+        try
+        {
+            if (string.IsNullOrWhiteSpace(_saveRootDir) || !Directory.Exists(_saveRootDir)) return;
+            _watcher?.Dispose();
+            _watcher = new FileSystemWatcher(_saveRootDir, "*.sav")
+            {
+                IncludeSubdirectories = true,
+                InternalBufferSize = 65536,
+                NotifyFilter = NotifyFilters.LastWrite | NotifyFilters.FileName | NotifyFilters.Size
+            };
+            _watcher.Changed += OnSaveFileEvent;
+            _watcher.Created += OnSaveFileEvent;
+            _watcher.Renamed += OnSaveFileRenamed;
+            _watcher.Error += (_, _) => _ = Task.Run(() => { Thread.Sleep(500); StartSaveWatcher(); TryLoadNewestSave(); });
+            _watcher.EnableRaisingEvents = true;
+        }
+        catch { }
+    }
+
+    private static void OnSaveFileEvent(object sender, FileSystemEventArgs e)
+    {
+        ScheduleSaveRead(e.FullPath);
+    }
+
+    private static void OnSaveFileRenamed(object sender, RenamedEventArgs e)
+    {
+        ScheduleSaveRead(e.FullPath);
+    }
+
+    private static bool IsCampaignSaveCandidate(string path)
+    {
+        if (string.IsNullOrWhiteSpace(path)) return false;
+        string name = Path.GetFileName(path);
+        if (!name.EndsWith(".sav", StringComparison.OrdinalIgnoreCase)) return false;
+        if (name.Contains(".bak_", StringComparison.OrdinalIgnoreCase)) return false;
+        if (name.EndsWith("_Backup.sav", StringComparison.OrdinalIgnoreCase)) return false;
+        if (name.StartsWith("blocked_contacts_", StringComparison.OrdinalIgnoreCase)) return false;
+        if (name.StartsWith("saved_contacts_", StringComparison.OrdinalIgnoreCase)) return false;
+        if (name.Equals("UserSaveMetaData.sav", StringComparison.OrdinalIgnoreCase)) return false;
+        return true;
+    }
+
+    private static void ScheduleSaveRead(string fullPath)
+    {
+        if (!IsCampaignSaveCandidate(fullPath)) return;
+        lock (StateLock)
+        {
+            _pendingSavePath = fullPath;
+            _debounceTimer?.Dispose();
+            _debounceTimer = new System.Threading.Timer(_ => ProcessPendingSave(), null, 350, Timeout.Infinite);
+        }
+    }
+
+    private static void ProcessPendingSave()
+    {
+        string? path;
+        lock (StateLock) { path = _pendingSavePath; }
+        if (string.IsNullOrWhiteSpace(path) || !File.Exists(path)) return;
+
+        for (int attempt = 0; attempt < 3; attempt++)
+        {
+            try
+            {
+                var fi = new FileInfo(path);
+                if (fi.Length < 10240) return;
+                var snap = Mw5SaveService.ReadOverlaySnapshot(path);
+                lock (StateLock)
+                {
+                    _snapshot = snap;
+                    RebuildPriorityCacheLocked();
+                    _renderVersion++;
+                }
+                RequestRepaint();
+                return;
+            }
+            catch
+            {
+                Thread.Sleep(150);
+            }
+        }
+    }
+
+    private static void TryLoadNewestSave()
+    {
+        try
+        {
+            if (string.IsNullOrWhiteSpace(_saveRootDir) || !Directory.Exists(_saveRootDir)) return;
+            var newest = Directory.EnumerateFiles(_saveRootDir, "*.sav", SearchOption.AllDirectories)
+                .Where(IsCampaignSaveCandidate)
+                .Select(f => new FileInfo(f))
+                .Where(fi => fi.Length >= 10240)
+                .OrderByDescending(fi => fi.LastWriteTimeUtc)
+                .FirstOrDefault();
+            if (newest != null)
+            {
+                var snap = Mw5SaveService.ReadOverlaySnapshot(newest.FullName);
+                lock (StateLock)
+                {
+                    if (_snapshot == null)
+                    {
+                        _snapshot = snap;
+                        RebuildPriorityCacheLocked();
+                        _renderVersion++;
+                    }
+                }
+                RequestRepaint();
+            }
+        }
+        catch { }
+    }
+
+    private static void EnsureUiThreadRunning()
+    {
+        lock (StateLock)
+        {
+            if (_uiThread != null && _uiThread.IsAlive) return;
+            _uiThread = new Thread(() =>
+            {
+                try
+                {
+                    try { System.Windows.Forms.Application.EnableVisualStyles(); } catch { }
+                    var form = new Bay9OverlayForm();
+                    lock (StateLock) { _form = form; }
+                    System.Windows.Forms.Application.Run(form);
+                }
+                catch { }
+            });
+            _uiThread.SetApartmentState(ApartmentState.STA);
+            _uiThread.IsBackground = true;
+            _uiThread.Start();
+        }
+    }
+
+    private static void ApplySettingsToForm()
+    {
+        Bay9OverlayForm? f;
+        lock (StateLock) { f = _form; }
+        if (f != null && !f.IsDisposed && f.IsHandleCreated)
+        {
+            try { f.BeginInvoke(new Action(() => f.SyncSettingsAndLayout())); } catch { }
+        }
+    }
+
+    private static void RequestRepaint()
+    {
+        Bay9OverlayForm? f;
+        lock (StateLock) { f = _form; }
+        if (f != null && !f.IsDisposed && f.IsHandleCreated)
+        {
+            try { f.BeginInvoke(new Action(() => f.RefreshOverlayVisuals())); } catch { }
+        }
+    }
+
+    private static void LoadSettingsLocked()
+    {
+        try
+        {
+            string p = GetSettingsPath();
+            if (File.Exists(p))
+            {
+                var loaded = JsonConvert.DeserializeObject<OverlaySettingsDto>(File.ReadAllText(p, Encoding.UTF8));
+                if (loaded != null)
+                {
+                    _settings = loaded;
+                    _settings.Corner = NormalizeCorner(_settings.Corner);
+                    _settings.OpacityPercent = Math.Clamp(_settings.OpacityPercent, 55, 100);
+                    _settings.CycleHotkey = NormalizeHotkey(_settings.CycleHotkey, "F9");
+                    _settings.CopyHotkey = NormalizeHotkey(_settings.CopyHotkey, "F8");
+                    if (_settings.CycleHotkey.Equals(_settings.CopyHotkey, StringComparison.OrdinalIgnoreCase))
+                        _settings.CopyHotkey = _settings.CycleHotkey == "F9" ? "F8" : "F9";
+                }
+            }
+        }
+        catch { }
+    }
+
+    private static void SaveSettingsLocked()
+    {
+        try
+        {
+            File.WriteAllText(GetSettingsPath(), JsonConvert.SerializeObject(_settings, Formatting.Indented), new UTF8Encoding(false));
+        }
+        catch { }
+    }
+
+    private static OverlaySettingsDto CloneSettings(OverlaySettingsDto s) => new()
+    {
+        Enabled = s.Enabled,
+        Corner = s.Corner,
+        OpacityPercent = s.OpacityPercent,
+        CycleHotkey = s.CycleHotkey,
+        CopyHotkey = s.CopyHotkey,
+        WarningDays = s.WarningDays,
+        TravelBufferDays = s.TravelBufferDays,
+        PreviewWhenMw5Closed = s.PreviewWhenMw5Closed
+    };
+
+    private static string NormalizeCorner(string? c) => c switch
+    {
+        "TopLeft" => "TopLeft",
+        "BottomRight" => "BottomRight",
+        "BottomLeft" => "BottomLeft",
+        _ => "TopRight"
+    };
+
+    private static string NormalizeHotkey(string? k, string fallback) => (k ?? "").Trim().ToUpperInvariant() switch
+    {
+        "F6" => "F6",
+        "F7" => "F7",
+        "F8" => "F8",
+        "F9" => "F9",
+        "F11" => "F11",
+        _ => fallback
+    };
+
+    internal static uint KeyNameToVk(string key) => key.ToUpperInvariant() switch
+    {
+        "F6" => 0x75,
+        "F7" => 0x76,
+        "F8" => 0x77,
+        "F9" => 0x78,
+        "F11" => 0x7A,
+        _ => 0x78
+    };
+}
+
+internal sealed class Bay9OverlayForm : System.Windows.Forms.Form
+{
+    private const int WM_HOTKEY = 0x0312;
+    private const int HOTKEY_CYCLE_ID = 0xB901;
+    private const int HOTKEY_COPY_ID = 0xB902;
+    private const int WS_EX_TOPMOST = 0x00000008;
+    private const int WS_EX_TRANSPARENT = 0x00000020;
+    private const int WS_EX_TOOLWINDOW = 0x00000080;
+    private const int WS_EX_LAYERED = 0x00080000;
+    private const int WS_EX_NOACTIVATE = 0x08000000;
+    private const uint SWP_NOACTIVATE = 0x0010;
+    private const uint SWP_SHOWWINDOW = 0x0040;
+    private static readonly IntPtr HWND_TOPMOST = new(-1);
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct RECT { public int Left; public int Top; public int Right; public int Bottom; }
+
+    [DllImport("user32.dll")] private static extern bool RegisterHotKey(IntPtr hWnd, int id, uint fsModifiers, uint vk);
+    [DllImport("user32.dll")] private static extern bool UnregisterHotKey(IntPtr hWnd, int id);
+    [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] private static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
+    [DllImport("user32.dll")] private static extern bool IsWindow(IntPtr hWnd);
+    [DllImport("user32.dll")] private static extern bool IsIconic(IntPtr hWnd);
+    [DllImport("user32.dll")] private static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags);
+
+    private readonly System.Windows.Forms.Timer _pollTimer;
+    private bool _hotkeysRegistered;
+    private bool _allowVisible;
+    private string _regCycleKey = "";
+    private string _regCopyKey = "";
+    private string _hotkeyWarning = "";
+    private IntPtr _cachedMw5Hwnd = IntPtr.Zero;
+    private System.Drawing.Rectangle _lastPlacedBounds = System.Drawing.Rectangle.Empty;
+    private double _lastOpacity = -1;
+    private long _lastPaintedVersion = -1;
+    private bool _hadCopyToastLastPaint;
+
+    // Issue/bug is: allocating GDI SolidBrush, Pen, Font, and StringFormat on every OnPaint created avoidable GDI churn.
+    // Solution is: cache reusable GDI resources on the form instance and dispose them cleanly in Dispose(bool).
+    private readonly System.Drawing.SolidBrush _bgBrush = new(System.Drawing.Color.FromArgb(13, 19, 29));
+    private readonly System.Drawing.SolidBrush _panelBrush = new(System.Drawing.Color.FromArgb(20, 29, 43));
+    private readonly System.Drawing.SolidBrush _subPanelBrush = new(System.Drawing.Color.FromArgb(16, 24, 36));
+    private readonly System.Drawing.SolidBrush _barTrackBrush = new(System.Drawing.Color.FromArgb(35, 48, 68));
+    private readonly System.Drawing.Pen _borderPen = new(System.Drawing.Color.FromArgb(58, 76, 102), 1);
+    // Issue/bug is: Bay9OverlayForm painted a plain flat rectangle without the storyboard 4-corner tactical amber brackets.
+    // Solution is: cache a reusable amber _bracketPen (disposed in Dispose) and paint 4-corner L-brackets on the overlay frame and priority card.
+    private readonly System.Drawing.Pen _bracketPen = new(System.Drawing.Color.FromArgb(245, 158, 11), 2.5f);
+    private readonly System.Drawing.SolidBrush _accentBrush = new(System.Drawing.Color.FromArgb(242, 153, 46));
+    private readonly System.Drawing.SolidBrush _textBrush = new(System.Drawing.Color.FromArgb(236, 242, 250));
+    private readonly System.Drawing.SolidBrush _mutedBrush = new(System.Drawing.Color.FromArgb(148, 163, 184));
+    private readonly System.Drawing.SolidBrush _urgentBrush = new(System.Drawing.Color.FromArgb(239, 68, 68));
+    private readonly System.Drawing.SolidBrush _warnBrush = new(System.Drawing.Color.FromArgb(245, 158, 11));
+    private readonly System.Drawing.SolidBrush _infoBrush = new(System.Drawing.Color.FromArgb(56, 189, 248));
+    private readonly System.Drawing.SolidBrush _okBrush = new(System.Drawing.Color.FromArgb(34, 197, 94));
+    // Issue/bug is: live overlay used Segoe UI while Bay9's tactical HUD default switched to Bahnschrift.
+    // Solution is: use Bahnschrift in Bay9OverlayForm so the in-game HUD matches the main app font.
+    private readonly System.Drawing.Font _titleFont = new("Bahnschrift", 8.5f, System.Drawing.FontStyle.Bold);
+    private readonly System.Drawing.Font _mainFont = new("Bahnschrift", 9.0f, System.Drawing.FontStyle.Bold);
+    private readonly System.Drawing.Font _subFont = new("Bahnschrift", 8.0f, System.Drawing.FontStyle.Regular);
+    private readonly System.Drawing.StringFormat _sfClip = new(System.Drawing.StringFormatFlags.NoWrap)
+    {
+        Trimming = System.Drawing.StringTrimming.EllipsisCharacter
+    };
+
+    public Bay9OverlayForm()
+    {
+        FormBorderStyle = System.Windows.Forms.FormBorderStyle.None;
+        ShowInTaskbar = false;
+        TopMost = true;
+        StartPosition = System.Windows.Forms.FormStartPosition.Manual;
+        BackColor = System.Drawing.Color.FromArgb(13, 19, 29);
+        DoubleBuffered = true;
+        Width = 540;
+        Height = 64;
+        Opacity = 0.90;
+
+        _pollTimer = new System.Windows.Forms.Timer { Interval = 750 };
+        _pollTimer.Tick += (_, _) => SyncSettingsAndLayout();
+        _pollTimer.Start();
+    }
+
+    protected override bool ShowWithoutActivation => true;
+
+    // Issue/bug is: Application.Run(form) forces Visible = true on startup even when the overlay is disabled or MW5 is closed.
+    // Solution is: gate SetVisibleCore with _allowVisible so the overlay never flashes on startup.
+    protected override void SetVisibleCore(bool value)
+    {
+        if (value && !_allowVisible)
+        {
+            if (!IsHandleCreated) CreateHandle();
+            base.SetVisibleCore(false);
+            return;
+        }
+        base.SetVisibleCore(value);
+    }
+
+    protected override System.Windows.Forms.CreateParams CreateParams
+    {
+        get
+        {
+            var cp = base.CreateParams;
+            cp.ExStyle |= WS_EX_TOPMOST | WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
+            return cp;
+        }
+    }
+
+    protected override void OnHandleCreated(EventArgs e)
+    {
+        base.OnHandleCreated(e);
+        SyncSettingsAndLayout();
+    }
+
+    protected override void OnFormClosing(System.Windows.Forms.FormClosingEventArgs e)
+    {
+        _pollTimer.Stop();
+        UnregisterHotkeysSafe();
+        LiveOverlayService.ReportVisibility(false, false, "");
+        base.OnFormClosing(e);
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing)
+        {
+            _pollTimer.Dispose();
+            _bgBrush.Dispose();
+            _panelBrush.Dispose();
+            _subPanelBrush.Dispose();
+            _barTrackBrush.Dispose();
+            _borderPen.Dispose();
+            _bracketPen.Dispose();
+            _accentBrush.Dispose();
+            _textBrush.Dispose();
+            _mutedBrush.Dispose();
+            _urgentBrush.Dispose();
+            _warnBrush.Dispose();
+            _infoBrush.Dispose();
+            _okBrush.Dispose();
+            _titleFont.Dispose();
+            _mainFont.Dispose();
+            _subFont.Dispose();
+            _sfClip.Dispose();
+        }
+        base.Dispose(disposing);
+    }
+
+    protected override void WndProc(ref System.Windows.Forms.Message m)
+    {
+        if (m.Msg == WM_HOTKEY)
+        {
+            int id = m.WParam.ToInt32();
+            if (id == HOTKEY_CYCLE_ID)
+            {
+                LiveOverlayService.HandleCycleHotkey();
+            }
+            else if (id == HOTKEY_COPY_ID)
+            {
+                string target = LiveOverlayService.HandleCopyTargetHotkey();
+                if (!string.IsNullOrWhiteSpace(target))
+                {
+                    try { System.Windows.Forms.Clipboard.SetText(target); } catch { }
+                }
+            }
+        }
+        base.WndProc(ref m);
+    }
+
+    public void RefreshOverlayVisuals()
+    {
+        _lastPaintedVersion = -1;
+        if (Visible) Invalidate();
+    }
+
+    public void SyncSettingsAndLayout()
+    {
+        var (settings, _, mode, items, nav, copyToast, version) = LiveOverlayService.GetRenderState();
+        double targetOp = Math.Clamp(settings.OpacityPercent, 55, 100) / 100.0;
+        if (Math.Abs(targetOp - _lastOpacity) > 0.001)
+        {
+            Opacity = targetOp;
+            _lastOpacity = targetOp;
+        }
+
+        if (!settings.Enabled)
+        {
+            UnregisterHotkeysSafe();
+            _allowVisible = false;
+            if (Visible) Hide();
+            _lastPlacedBounds = System.Drawing.Rectangle.Empty;
+            LiveOverlayService.ReportVisibility(false, false, "");
+            return;
+        }
+
+        // Issue/bug is: minimized windows report off-screen coordinates (-32000) and unclamped window rects could place the overlay partially off-monitor.
+        // Solution is: reject minimized windows via IsIconic and clamp the final overlay rectangle inside the active screen bounds.
+        IntPtr mw5Hwnd = FindMw5WindowHandle();
+        bool mw5Foreground = mw5Hwnd != IntPtr.Zero && !IsIconic(mw5Hwnd) && GetForegroundWindow() == mw5Hwnd;
+        bool activeContext = mw5Foreground || settings.PreviewWhenMw5Closed;
+
+        // Issue/bug is: registering global hotkeys while MW5 was unfocused hijacked F8/F9 in other desktop apps.
+        // Solution is: register hotkeys only when MW5 is foreground (or preview is active) and unregister immediately on Alt-Tab.
+        if (activeContext)
+        {
+            EnsureHotkeys(settings.CycleHotkey, settings.CopyHotkey);
+        }
+        else
+        {
+            UnregisterHotkeysSafe();
+        }
+
+        if (!activeContext || mode == OverlayDisplayMode.Hidden)
+        {
+            _allowVisible = false;
+            if (Visible) Hide();
+            _lastPlacedBounds = System.Drawing.Rectangle.Empty;
+            LiveOverlayService.ReportVisibility(false, mw5Foreground, _hotkeyWarning);
+            return;
+        }
+
+        // Issue/bug is: overlay window sizing only handled CompactStrip (64px) and ExpandedBriefing, clipping the 2-line CompactStrip and 5-part TacticalNavigator modes.
+        // Solution is: compute exact per-mode dimensions for CompactStrip (560x74), TacticalNavigator (580 x dynamic side-quest height), and ExpandedBriefing (560 x dynamic DLC rows).
+        int rowCount = Math.Min(items.Count, 6);
+        int sideCount = Math.Max(1, Math.Min(nav.NearbySideQuests.Count, 3));
+        int targetW = mode switch
+        {
+            OverlayDisplayMode.TacticalNavigator => 580,
+            OverlayDisplayMode.ExpandedBriefing => 560,
+            _ => 560
+        };
+        int targetH = mode switch
+        {
+            OverlayDisplayMode.TacticalNavigator => 224 + sideCount * 20,
+            OverlayDisplayMode.ExpandedBriefing => 138 + Math.Max(1, rowCount) * 26,
+            _ => 74
+        };
+
+        System.Drawing.Rectangle anchorRect;
+        if (mw5Foreground && GetWindowRect(mw5Hwnd, out RECT wr) && (wr.Right - wr.Left) > 300 && (wr.Bottom - wr.Top) > 200)
+        {
+            anchorRect = new System.Drawing.Rectangle(wr.Left, wr.Top, wr.Right - wr.Left, wr.Bottom - wr.Top);
+        }
+        else
+        {
+            anchorRect = System.Windows.Forms.Screen.PrimaryScreen?.WorkingArea ?? new System.Drawing.Rectangle(0, 0, 1920, 1080);
+        }
+
+        int margin = 16;
+        int x = settings.Corner.Contains("Left") ? anchorRect.Left + margin : anchorRect.Right - targetW - margin;
+        int y = settings.Corner.Contains("Bottom") ? anchorRect.Bottom - targetH - margin : anchorRect.Top + margin;
+
+        var screenBounds = mw5Foreground
+            ? System.Windows.Forms.Screen.FromHandle(mw5Hwnd).Bounds
+            : (System.Windows.Forms.Screen.PrimaryScreen?.WorkingArea ?? anchorRect);
+        x = Math.Clamp(x, screenBounds.Left + 4, Math.Max(screenBounds.Left + 4, screenBounds.Right - targetW - 4));
+        y = Math.Clamp(y, screenBounds.Top + 4, Math.Max(screenBounds.Top + 4, screenBounds.Bottom - targetH - 4));
+
+        var targetBounds = new System.Drawing.Rectangle(x, y, targetW, targetH);
+        bool needsMove = !Visible || targetBounds != _lastPlacedBounds;
+        bool toastExpired = _hadCopyToastLastPaint && string.IsNullOrEmpty(copyToast);
+        bool needsPaint = needsMove || version != _lastPaintedVersion || toastExpired;
+
+        if (needsMove)
+        {
+            _allowVisible = true;
+            SetWindowPos(Handle, HWND_TOPMOST, x, y, targetW, targetH, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+            if (!Visible) Visible = true;
+            _lastPlacedBounds = targetBounds;
+        }
+
+        LiveOverlayService.ReportVisibility(true, mw5Foreground, _hotkeyWarning);
+        if (needsPaint)
+        {
+            Invalidate();
+        }
+    }
+
+    private void EnsureHotkeys(string cycleKey, string copyKey)
+    {
+        if (!IsHandleCreated) return;
+        if (_hotkeysRegistered && _regCycleKey == cycleKey && _regCopyKey == copyKey) return;
+        UnregisterHotkeysSafe();
+        bool okCyc = RegisterHotKey(Handle, HOTKEY_CYCLE_ID, 0, LiveOverlayService.KeyNameToVk(cycleKey));
+        bool okCpy = RegisterHotKey(Handle, HOTKEY_COPY_ID, 0, LiveOverlayService.KeyNameToVk(copyKey));
+        _regCycleKey = cycleKey;
+        _regCopyKey = copyKey;
+        _hotkeysRegistered = true;
+        if (!okCyc && !okCpy) _hotkeyWarning = $"{cycleKey} and {copyKey} are in use by another app";
+        else if (!okCyc) _hotkeyWarning = $"{cycleKey} is in use by another app";
+        else if (!okCpy) _hotkeyWarning = $"{copyKey} is in use by another app";
+        else _hotkeyWarning = "";
+    }
+
+    private void UnregisterHotkeysSafe()
+    {
+        if (!_hotkeysRegistered || !IsHandleCreated) return;
+        try { UnregisterHotKey(Handle, HOTKEY_CYCLE_ID); } catch { }
+        try { UnregisterHotKey(Handle, HOTKEY_COPY_ID); } catch { }
+        _hotkeysRegistered = false;
+    }
+
+    private IntPtr FindMw5WindowHandle()
+    {
+        // Issue/bug is: enumerating Process.GetProcessesByName every 750ms without disposing Process handles leaked OS handles.
+        // Solution is: validate the cached HWND first via IsWindow and dispose every Process handle in a finally block.
+        if (_cachedMw5Hwnd != IntPtr.Zero && IsWindow(_cachedMw5Hwnd))
+        {
+            return _cachedMw5Hwnd;
+        }
+        _cachedMw5Hwnd = IntPtr.Zero;
+        foreach (string procName in new[] { "MechWarrior-Win64-Shipping", "MW5Mercs" })
+        {
+            Process[]? procs = null;
+            try
+            {
+                procs = Process.GetProcessesByName(procName);
+                foreach (var p in procs)
+                {
+                    if (p.MainWindowHandle != IntPtr.Zero)
+                    {
+                        _cachedMw5Hwnd = p.MainWindowHandle;
+                        return _cachedMw5Hwnd;
+                    }
+                }
+            }
+            catch { }
+            finally
+            {
+                if (procs != null)
+                {
+                    foreach (var p in procs)
+                    {
+                        try { p.Dispose(); } catch { }
+                    }
+                }
+            }
+        }
+        return IntPtr.Zero;
+    }
+
+    // Issue/bug is: Bay9OverlayForm painted 90-degree square corner lines instead of the storyboard's 45-degree chamfered octagonal double-line HUD frame.
+    // Solution is: draw an anti-aliased 45-degree chamfered outer frame, recessed inner chamfered hairline, and 45-degree beveled amber corner caps.
+    private void DrawTacticalCorners(System.Drawing.Graphics g, int x, int y, int w, int h, int arm)
+    {
+        var prevMode = g.SmoothingMode;
+        g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+        int r = x + w;
+        int b = y + h;
+        int c = Math.Min(9, Math.Max(5, arm / 2));
+        var outer = new[]
+        {
+            new System.Drawing.Point(x + c, y), new System.Drawing.Point(r - c, y),
+            new System.Drawing.Point(r, y + c), new System.Drawing.Point(r, b - c),
+            new System.Drawing.Point(r - c, b), new System.Drawing.Point(x + c, b),
+            new System.Drawing.Point(x, b - c), new System.Drawing.Point(x, y + c)
+        };
+        g.DrawPolygon(_borderPen, outer);
+        int ix = x + 4, iy = y + 4, ir = r - 4, ib = b - 4, ic = Math.Max(3, c - 2);
+        if (ir > ix + 16 && ib > iy + 16)
+        {
+            var inner = new[]
+            {
+                new System.Drawing.Point(ix + ic, iy), new System.Drawing.Point(ir - ic, iy),
+                new System.Drawing.Point(ir, iy + ic), new System.Drawing.Point(ir, ib - ic),
+                new System.Drawing.Point(ir - ic, ib), new System.Drawing.Point(ix + ic, ib),
+                new System.Drawing.Point(ix, ib - ic), new System.Drawing.Point(ix, iy + ic)
+            };
+            g.DrawPolygon(_borderPen, inner);
+        }
+        g.DrawLines(_bracketPen, new[] { new System.Drawing.Point(x, y + arm), new System.Drawing.Point(x, y + c), new System.Drawing.Point(x + c, y), new System.Drawing.Point(x + arm, y) });
+        g.DrawLines(_bracketPen, new[] { new System.Drawing.Point(r - arm, y), new System.Drawing.Point(r - c, y), new System.Drawing.Point(r, y + c), new System.Drawing.Point(r, y + arm) });
+        g.DrawLines(_bracketPen, new[] { new System.Drawing.Point(x, b - arm), new System.Drawing.Point(x, b - c), new System.Drawing.Point(x + c, b), new System.Drawing.Point(x + arm, b) });
+        g.DrawLines(_bracketPen, new[] { new System.Drawing.Point(r - arm, b), new System.Drawing.Point(r - c, b), new System.Drawing.Point(r, b - c), new System.Drawing.Point(r, b - arm) });
+        g.SmoothingMode = prevMode;
+    }
+
+    protected override void OnPaint(System.Windows.Forms.PaintEventArgs e)
+    {
+        base.OnPaint(e);
+        var g = e.Graphics;
+        g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.ClearTypeGridFit;
+
+        var (settings, snap, mode, items, nav, copyToast, version) = LiveOverlayService.GetRenderState();
+        _lastPaintedVersion = version;
+        _hadCopyToastLastPaint = !string.IsNullOrEmpty(copyToast);
+        var top = items.FirstOrDefault();
+
+        g.FillRectangle(_bgBrush, 0, 0, Width, Height);
+        DrawTacticalCorners(g, 1, 1, Width - 2, Height - 2, 18);
+
+        string saveLabel = string.IsNullOrWhiteSpace(snap?.DisplayName) ? "Waiting for MW5 Save" : snap.DisplayName;
+        string dateLabel = snap?.CampaignProgress?.CurrentDateDisplay ?? "Date Unknown";
+        string repLabel = snap != null && snap.HasReputation ? $"Rep Lv {LiveOverlayService.RepXpToLevel(snap.Reputation)}" : "";
+
+        // Issue/bug is: Bay9OverlayForm priority green bar overlapped the priority panel's left chamfered amber corners, list-row green pips sat slightly low against text baselines, and edge text sat too close to the outer chamfered corners.
+        // Solution is: inset header/footer margins cleanly inside the chamfered frame, place the priority severity pip inside the inner chamfered box (x=18, y=38, h=36), and vertically center row pips (y+1, h=12) at x=14.
+        g.DrawString("BAY9 LIVE HUD", _titleFont, _accentBrush, 14, 9);
+        string hkText = $"{settings.CycleHotkey}: Mode  {settings.CopyHotkey}: Copy";
+        var hkSize = g.MeasureString(hkText, _subFont);
+        float hdrMidW = Math.Max(80, Width - hkSize.Width - 134);
+        g.DrawString($"{dateLabel} | {saveLabel}" + (string.IsNullOrEmpty(repLabel) ? "" : $" | {repLabel}"), _subFont, _mutedBrush, new System.Drawing.RectangleF(110, 10, hdrMidW, 18), _sfClip);
+        g.DrawString(hkText, _subFont, _mutedBrush, Width - hkSize.Width - 14, 10);
+
+        if (!string.IsNullOrWhiteSpace(copyToast))
+        {
+            g.DrawString(copyToast, _mainFont, _okBrush, new System.Drawing.RectangleF(14, 34, Width - 28, 22), _sfClip);
+            return;
+        }
+
+        if (mode == OverlayDisplayMode.CompactStrip)
+        {
+            // Issue/bug is: CompactStrip only showed a single timed-DLC line and omitted where the player is, active destination, and story mission progress.
+            // Solution is: render a clean 2-line CompactStrip showing HERE -> TARGET + Story X/Y Done (Z Left) on line 1 and NEXT TIMED DLC on line 2.
+            var sevBrush = GetSeverityBrush(nav.NextTimedSeverity);
+            g.FillRectangle(sevBrush, 14, 31, 4, 30);
+
+            string progText = nav.TotalCount > 0 ? $"Story: {nav.DoneCount}/{nav.TotalCount} Done ({nav.RemainingCount} Left)" : nav.ActiveArcTitle;
+            float progW = Math.Min(210f, g.MeasureString(progText, _subFont).Width + 6f);
+            float routeW = Math.Max(140f, Width - progW - 44f);
+            g.DrawString($"{nav.CurrentLocation} -> {nav.TargetSystem}", _mainFont, _textBrush, new System.Drawing.RectangleF(24, 29, routeW, 19), _sfClip);
+            g.DrawString(progText, _subFont, _accentBrush, new System.Drawing.RectangleF(Width - progW - 14f, 30, progW, 18), _sfClip);
+
+            string line2 = top != null ? $"NEXT TIMED: {nav.NextTimedDlcLabel}" : $"NEXT: {nav.NextStageLabel}";
+            g.DrawString(line2, _subFont, sevBrush, new System.Drawing.RectangleF(24, 49, Width - 38f, 18), _sfClip);
+            return;
+        }
+
+        if (mode == OverlayDisplayMode.TacticalNavigator)
+        {
+            // Issue/bug is: players had to switch back to Bay9 to see current location, active destination, mission chain progress, nearby side quests, and upcoming lookahead.
+            // Solution is: render the 5-part Tactical Navigator card with chamfered panels, a segmented Story/DLC progress bar, top 3 area side quests, and a 2-line Immediately After lookahead.
+            // 1. Where You Are -> Where You Need To Be
+            g.FillRectangle(_panelBrush, 12, 30, Width - 24, 54);
+            DrawTacticalCorners(g, 12, 30, Width - 24, 54, 12);
+            var repBrush = nav.RepReady ? _okBrush : _warnBrush;
+            g.FillRectangle(repBrush, 20, 38, 4, 38);
+            g.DrawString($"HERE: {nav.CurrentLocation}   ->   TARGET: {nav.TargetSystem}", _mainFont, _textBrush, new System.Drawing.RectangleF(30, 36, Width - 48, 20), _sfClip);
+            g.DrawString($"ACTIVE: {nav.ActiveArcTitle} | {nav.ActiveStageName}  ({nav.RepStatusLabel})", _subFont, _accentBrush, new System.Drawing.RectangleF(30, 58, Width - 48, 18), _sfClip);
+
+            // 2. Story/DLC Chain Mission Counter + Segmented Progress Bar
+            int py = 92;
+            string chainLabel = nav.TotalCount > 0
+                ? $"STORY / DLC CHAIN: {nav.DoneCount}/{nav.TotalCount} DONE ({nav.RemainingCount} LEFT)"
+                : $"STORY / DLC CHAIN: {nav.ActiveArcTitle}";
+            g.DrawString(chainLabel, _titleFont, _accentBrush, new System.Drawing.RectangleF(14, py, Width - 180, 16), _sfClip);
+            string scopeHint = "Story/DLC Only";
+            var scopeSz = g.MeasureString(scopeHint, _subFont);
+            g.DrawString(scopeHint, _subFont, _mutedBrush, Width - scopeSz.Width - 14, py);
+
+            int segTotal = Math.Max(1, nav.TotalCount);
+            int barX = 14;
+            int barY = py + 18;
+            int barW = Width - 28;
+            int gap = 3;
+            float segW = Math.Max(6f, (barW - gap * (segTotal - 1)) / (float)segTotal);
+            for (int i = 0; i < segTotal; i++)
+            {
+                var sb = i < nav.DoneCount ? _okBrush : (i == nav.DoneCount ? _warnBrush : _barTrackBrush);
+                float sx = barX + i * (segW + gap);
+                g.FillRectangle(sb, sx, barY, segW, 8);
+            }
+
+            // 3. Side Quests in Area (Top 3 + overflow readout)
+            int sy = barY + 16;
+            g.DrawString("SIDE QUESTS IN AREA", _titleFont, _accentBrush, 14, sy);
+            if (nav.ExtraSideQuestCount > 0)
+            {
+                string moreTxt = $"+{nav.ExtraSideQuestCount} more in Bay9";
+                var moreSz = g.MeasureString(moreTxt, _subFont);
+                g.DrawString(moreTxt, _subFont, _infoBrush, Width - moreSz.Width - 14, sy);
+            }
+            sy += 18;
+
+            if (nav.NearbySideQuests.Count == 0)
+            {
+                g.DrawString("No active regional side quests detected in this save.", _subFont, _mutedBrush, new System.Drawing.RectangleF(14, sy, Width - 28, 18), _sfClip);
+                sy += 20;
+            }
+            else
+            {
+                foreach (var sq in nav.NearbySideQuests.Take(3))
+                {
+                    var sqBrush = sq.RepReady ? (sq.IsNearby ? _okBrush : _infoBrush) : _warnBrush;
+                    g.FillRectangle(sqBrush, 14, sy + 2, 4, 12);
+                    g.DrawString(sq.Name, _subFont, _textBrush, new System.Drawing.RectangleF(24, sy, 170, 18), _sfClip);
+                    g.DrawString($"{sq.Region} (Rep {sq.MinRep}+)", _subFont, _mutedBrush, new System.Drawing.RectangleF(198, sy, 182, 18), _sfClip);
+                    g.DrawString(sq.Reward, _subFont, sqBrush, new System.Drawing.RectangleF(384, sy, Width - 398, 18), _sfClip);
+                    sy += 20;
+                }
+            }
+
+            // 4. Immediately After (2-Line Lookahead Box)
+            int ly = Height - 58;
+            g.FillRectangle(_subPanelBrush, 12, ly, Width - 24, 46);
+            DrawTacticalCorners(g, 12, ly, Width - 24, 46, 10);
+            var timedBrush = GetSeverityBrush(nav.NextTimedSeverity);
+            g.DrawString($"UP NEXT (ARC): {nav.NextStageLabel}", _subFont, _textBrush, new System.Drawing.RectangleF(22, ly + 6, Width - 44, 17), _sfClip);
+            g.DrawString($"NEXT TIMED DLC: {nav.NextTimedDlcLabel}", _subFont, timedBrush, new System.Drawing.RectangleF(22, ly + 24, Width - 44, 17), _sfClip);
+            return;
+        }
+
+        // Expanded Tactical Briefing Mode
+        g.FillRectangle(_panelBrush, 12, 30, Width - 24, 52);
+        DrawTacticalCorners(g, 12, 30, Width - 24, 52, 12);
+        if (top != null)
+        {
+            var sevBrush = GetSeverityBrush(top.Severity);
+            g.FillRectangle(sevBrush, 20, 38, 4, 36);
+            g.DrawString($"PRIORITY: {top.Title}  ({top.CountdownLabel})", _mainFont, sevBrush, new System.Drawing.RectangleF(30, 36, Width - 48, 20), _sfClip);
+            g.DrawString($"Target: {top.TargetSystem}  |  {top.RepCheckLabel}  |  {top.TravelBufferLabel}", _subFont, _textBrush, new System.Drawing.RectangleF(30, 57, Width - 48, 18), _sfClip);
+        }
+        else
+        {
+            g.DrawString("All time-gated DLC windows are currently clear or completed.", _mainFont, _textBrush, new System.Drawing.RectangleF(24, 46, Width - 44, 20), _sfClip);
+        }
+
+        int y = 92;
+        g.DrawString("UPCOMING & ACTIVE TIME-GATED DLC WINDOWS", _titleFont, _accentBrush, 14, y);
+        y += 20;
+        foreach (var item in items.Take(6))
+        {
+            var sb = GetSeverityBrush(item.Severity);
+            g.FillRectangle(sb, 14, y + 1, 4, 12);
+            g.DrawString(item.Title, _subFont, _textBrush, new System.Drawing.RectangleF(24, y, 186, 20), _sfClip);
+            g.DrawString(item.CountdownLabel, _subFont, sb, new System.Drawing.RectangleF(214, y, 108, 20), _sfClip);
+            g.DrawString($"{item.TargetSystem} ({item.RepCheckLabel})", _subFont, _mutedBrush, new System.Drawing.RectangleF(326, y, Width - 340, 20), _sfClip);
+            y += 25;
+        }
+
+        string tracked = snap?.CampaignProgress?.TrackedObjective ?? "";
+        string footer = !string.IsNullOrWhiteSpace(tracked)
+            ? $"Here: {nav.CurrentLocation}  |  Tracked: {tracked}"
+            : $"Here: {nav.CurrentLocation}  |  Story: {nav.DoneCount}/{nav.TotalCount} Done";
+        g.DrawString(footer, _subFont, _mutedBrush, new System.Drawing.RectangleF(14, Height - 24, Width - 28, 18), _sfClip);
+    }
+
+    private System.Drawing.SolidBrush GetSeverityBrush(string severity) => severity switch
+    {
+        "urgent" => _urgentBrush,
+        "warn" => _warnBrush,
+        "info" => _infoBrush,
+        _ => _okBrush
+    };
 }
