@@ -58,8 +58,16 @@ internal sealed class ScanProgressState
     public string Mode { get; set; } = "Full";
     public string Phase { get; set; } = "Idle";
     public string CurrentSource { get; set; } = "";
+    // Issue/bug is: ScanProgressState only tracked completed source folders, so the progress bar froze during multi-GB Base Game or large mod .pak scans and never showed the active .pak filename.
+    // Solution is: expose live CurrentPak, ScannedPaks, TotalPaks, CurrentSourceAssetsDone, CurrentSourceAssetsTotal, and weighted Percent updated throughout ScanDirectory.
+    public string CurrentPak { get; set; } = "";
     public int CompletedSources { get; set; }
     public int TotalSources { get; set; }
+    public int ScannedPaks { get; set; }
+    public int TotalPaks { get; set; }
+    public int CurrentSourceAssetsDone { get; set; }
+    public int CurrentSourceAssetsTotal { get; set; }
+    public double Percent { get; set; }
     public int SkippedUnchanged { get; set; }
     public int ItemsFound { get; set; }
     public int WarningCount { get; set; }
@@ -109,6 +117,16 @@ internal sealed class SavePilotDto
     public SavePilotSkillDto Evasiveness { get; set; } = new();
     public SavePilotSkillDto Shielding { get; set; } = new();
     public SavePilotSkillDto HeatManagement { get; set; } = new();
+    // Issue/bug is: SavePilotDto only exposed the six numeric skills and could not represent PilotTraits or PilotOverhaul GameplayTagContainer quirks.
+    // Solution is: add Traits, Quirks, read-only SystemTags, and explicit dirty flags so unmodified pilots are never rewritten on save.
+    public List<string> Traits { get; set; } = new();
+    public List<string> Quirks { get; set; } = new();
+    public List<string> SystemTags { get; set; } = new();
+    public bool TraitsModified { get; set; }
+    public bool QuirksModified { get; set; }
+    public int? PositiveQuirkCap { get; set; }
+    public string PortraitId { get; set; } = "";
+    public bool PortraitModified { get; set; }
 }
 
 internal sealed class DlcPathwayDto
@@ -396,6 +414,9 @@ internal static class Mw5SaveService
 
         int factionsUpdated = PatchMercCompanyInPlace(output, req.Reputation, req.FactionStandings);
         PatchPilotsInPlace(output, req.Pilots);
+        // Issue/bug is: editing pilot traits or PilotOverhaul quirk tags changes byte length inside PilotRoster and requires synchronized container updates.
+        // Solution is: run PatchPilotTraitsAndQuirks after fixed-size skill edits so enclosing PersistentModelData, RosterModel, and PilotRoster sizes stay exact.
+        output = PatchPilotTraitsAndQuirks(output, req.Pilots);
         if (req.UnlockedMechTraits != null)
         {
             var (isLocked, _) = ParseCantinaState(output);
@@ -414,6 +435,10 @@ internal static class Mw5SaveService
         // Issue/bug is: earlier repair passes using seCount left duplicate SlotIds inside CenterTorso on outfitted mechs.
         // Solution is: deduplicate any repeated SlotId values inside each mech's CenterTorso in place (4-byte int patch, zero byte shifts).
         RepairDuplicateCenterTorsoSlotIds(output);
+
+        // Issue/bug is: any 1-byte length desync in PersistentModelData, RosterModel, PilotRoster, or PersonaData would write a save that UE4 cannot deserialize past the corrupted struct.
+        // Solution is: walk and verify every enclosing GVAS container boundary in memory before touching disk, throwing InvalidDataException and aborting the write if any length header is off by even 1 byte.
+        VerifyGvasContainerBoundaries(output);
 
         string backupPath = CreateBackupAndWriteAtomically(req.SavePath, output, skipBackup: req.SkipBackup);
 
@@ -2160,47 +2185,182 @@ internal static class Mw5SaveService
         return (rmStart, rmEnd, 128);
     }
 
+    private static List<int> GetPilotSkillSetPositions(byte[] data, int rmStart, int rmEnd, int maxCount)
+    {
+        var positions = new List<int>();
+        if (rmStart < 0 || rmEnd <= rmStart || maxCount <= 0) return positions;
+        int searchPos = rmStart;
+        while (searchPos < rmEnd && positions.Count < maxCount)
+        {
+            int ssPos = IndexOfAscii(data, "PilotSkillSet\0", searchPos);
+            if (ssPos < 0 || ssPos >= rmEnd) break;
+            positions.Add(ssPos);
+            searchPos = ssPos + "PilotSkillSet\0".Length + 17;
+        }
+        return positions;
+    }
+
+    private static void ParsePilotTraitsAndQuirksInSlice(byte[] data, int sliceStart, int sliceEnd, SavePilotDto pilot)
+    {
+        // Issue/bug is: pilot traits (PilotTraits) and PilotOverhaul quirk tags (Attributes GameplayTagContainer) were ignored when decoding pilots.
+        // Solution is: parse both properties strictly within the pilot's [sliceStart, sliceEnd) window and separate editable PilotQuirk.Quirks.* tags from system logic tags.
+        if (sliceStart < 0 || sliceEnd <= sliceStart || sliceEnd > data.Length) return;
+
+        int ptPos = IndexOfAscii(data, "PilotTraits\0", sliceStart);
+        if (ptPos >= sliceStart && ptPos < sliceEnd)
+        {
+            int q = ptPos + "PilotTraits\0".Length;
+            if (ReadFString(data, ref q) == "ArrayProperty" && q + 8 <= sliceEnd)
+            {
+                ulong arrSize = BitConverter.ToUInt64(data, q); q += 8;
+                string elemType = ReadFString(data, ref q);
+                q += 1;
+                if (elemType == "StructProperty" && q + 4 <= sliceEnd && arrSize <= (ulong)(sliceEnd - q))
+                {
+                    uint cnt = BitConverter.ToUInt32(data, q); q += 4;
+                    if (cnt > 0 && cnt <= 256)
+                    {
+                        _ = ReadFString(data, ref q); // PilotTraits
+                        string innerType = ReadFString(data, ref q);
+                        if (innerType == "StructProperty" && q + 8 <= sliceEnd)
+                        {
+                            ulong innerSz = BitConverter.ToUInt64(data, q); q += 8;
+                            string structType = ReadFString(data, ref q);
+                            q += 17;
+                            if (structType == "PilotTraitDataAssetId" && q <= sliceEnd && innerSz <= (ulong)(sliceEnd - q))
+                            {
+                                int endE = q + (int)innerSz;
+                                int cur = q;
+                                while (cur < endE)
+                                {
+                                    int pan = IndexOfAscii(data, "PrimaryAssetName\0", cur);
+                                    if (pan < 0 || pan >= endE) break;
+                                    int r = pan + "PrimaryAssetName\0".Length;
+                                    if (ReadFString(data, ref r) == "NameProperty" && r + 9 <= endE)
+                                    {
+                                        r += 9;
+                                        string val = ReadFString(data, ref r);
+                                        if (!string.IsNullOrWhiteSpace(val) && val != "None" && !pilot.Traits.Contains(val, StringComparer.OrdinalIgnoreCase))
+                                        {
+                                            pilot.Traits.Add(val);
+                                        }
+                                        cur = r;
+                                    }
+                                    else
+                                    {
+                                        cur = pan + 17;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        int attrPos = IndexOfAscii(data, "Attributes\0", sliceStart);
+        if (attrPos >= sliceStart && attrPos < sliceEnd)
+        {
+            int q = attrPos + "Attributes\0".Length;
+            if (ReadFString(data, ref q) == "StructProperty" && q + 8 <= sliceEnd)
+            {
+                ulong attrSz = BitConverter.ToUInt64(data, q); q += 8;
+                string structType = ReadFString(data, ref q);
+                q += 17;
+                if (structType == "GameplayTagContainer" && q + 4 <= sliceEnd && attrSz >= 4 && attrSz <= (ulong)(sliceEnd - q))
+                {
+                    int attrEnd = q + (int)attrSz;
+                    uint tagCount = BitConverter.ToUInt32(data, q); q += 4;
+                    if (tagCount <= 512)
+                    {
+                        for (uint i = 0; i < tagCount && q < attrEnd; i++)
+                        {
+                            string tag = ReadFString(data, ref q);
+                            if (string.IsNullOrWhiteSpace(tag)) continue;
+                            if (tag.StartsWith("PilotQuirk.Quirks.", StringComparison.OrdinalIgnoreCase))
+                            {
+                                if (!pilot.Quirks.Contains(tag, StringComparer.OrdinalIgnoreCase))
+                                    pilot.Quirks.Add(tag);
+                            }
+                            else if (tag.StartsWith("PilotQuirk.Logic.", StringComparison.OrdinalIgnoreCase)
+                                  || tag.StartsWith("PilotPersona.Use.", StringComparison.OrdinalIgnoreCase)
+                                  || tag.StartsWith("PilotPersona.SkillLevel.", StringComparison.OrdinalIgnoreCase))
+                            {
+                                if (!pilot.SystemTags.Contains(tag, StringComparer.OrdinalIgnoreCase))
+                                    pilot.SystemTags.Add(tag);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private static string ExtractPortraitIdBefore(byte[] data, int winStart, int winEnd)
+    {
+        // Issue/bug is: pilot PortraitAssetId (MWPortraitAsset PrimaryAssetName) was not decoded from PilotRoster.
+        // Solution is: locate the last PortraitAssetId StructProperty preceding PilotSkillSet within the pilot's slice and extract its PrimaryAssetName.
+        if (winStart < 0 || winEnd <= winStart || winEnd > data.Length) return "";
+        int pos = IndexOfAscii(data, "PortraitAssetId\0", winStart);
+        if (pos < winStart || pos >= winEnd) return "";
+        int q = pos + "PortraitAssetId\0".Length;
+        if (ReadFString(data, ref q) != "StructProperty" || q + 8 > winEnd) return "";
+        ulong sz = BitConverter.ToUInt64(data, q); q += 8;
+        if (ReadFString(data, ref q) != "PortraitAssetId") return "";
+        q += 17;
+        long endLong = q + (long)sz;
+        if (endLong > winEnd) return "";
+        int pan = IndexOfAscii(data, "PrimaryAssetName\0", q);
+        if (pan < q || pan >= (int)endLong) return "";
+        int r = pan + "PrimaryAssetName\0".Length;
+        if (ReadFString(data, ref r) != "NameProperty" || r + 9 > (int)endLong) return "";
+        r += 9;
+        string val = ReadFString(data, ref r);
+        return string.IsNullOrWhiteSpace(val) || val == "None" ? "" : val;
+    }
+
     private static List<SavePilotDto> ParsePilots(byte[] data)
     {
         var pilots = new List<SavePilotDto>();
         var (rmStart, rmEnd, maxCount) = GetPilotRosterBounds(data);
         if (rmStart < 0 || rmEnd <= rmStart || maxCount <= 0) return pilots;
 
-        int searchPos = rmStart;
-        int idx = 0;
-        while (searchPos < rmEnd && idx < maxCount)
+        var ssPositions = GetPilotSkillSetPositions(data, rmStart, rmEnd, maxCount);
+        for (int idx = 0; idx < ssPositions.Count; idx++)
         {
-            int ssPos = IndexOfAscii(data, "PilotSkillSet\0", searchPos);
-            if (ssPos < 0 || ssPos >= rmEnd) break;
+            int ssPos = ssPositions[idx];
+            int prevBoundary = idx == 0 ? rmStart : ssPositions[idx - 1];
+            int sliceEnd = (idx + 1 < ssPositions.Count) ? ssPositions[idx + 1] : rmEnd;
 
-            string callsign = ExtractPilotNameBefore(data, Math.Max(rmStart, ssPos - 2400), ssPos, idx);
+            string callsign = ExtractPilotNameBefore(data, Math.Max(prevBoundary, ssPos - 2400), ssPos, idx);
+            string portraitId = ExtractPortraitIdBefore(data, prevBoundary, ssPos);
             int p = ssPos + "PilotSkillSet\0".Length + 17; // 16-byte guid + 1-byte flag
 
             var pilot = new SavePilotDto
             {
                 Index = idx,
                 Callsign = callsign,
-                IsPlayer = idx == 0 || callsign.Equals("MASON", StringComparison.OrdinalIgnoreCase)
+                IsPlayer = idx == 0 || callsign.Equals("MASON", StringComparison.OrdinalIgnoreCase),
+                PortraitId = portraitId
             };
 
-            for (int k = 0; k < 10 && p < rmEnd - 4; k++)
+            for (int k = 0; k < 10 && p < sliceEnd - 4; k++)
             {
                 string skName = ReadFString(data, ref p);
                 if (string.IsNullOrEmpty(skName) || skName == "None") break;
                 string skType = ReadFString(data, ref p);
-                if (skType != "StructProperty" || p + 8 > rmEnd) break;
+                if (skType != "StructProperty" || p + 8 > sliceEnd) break;
                 ulong sz = BitConverter.ToUInt64(data, p); p += 8;
                 _ = ReadFString(data, ref p); // PilotSkill
                 p += 17;
-                int subEnd = Math.Min(rmEnd, p + (int)sz);
+                int subEnd = Math.Min(sliceEnd, p + (int)sz);
                 var skDto = ReadPilotSkillSubStruct(data, p, subEnd);
                 AssignPilotSkill(pilot, skName, skDto);
                 p = subEnd;
             }
 
+            ParsePilotTraitsAndQuirksInSlice(data, p, sliceEnd, pilot);
             pilots.Add(pilot);
-            idx++;
-            searchPos = p;
         }
         return pilots;
     }
@@ -2421,6 +2581,8 @@ internal static class Mw5SaveService
                             q += 8;
                             _ = ReadFString(output, ref q);
                             q += 1;
+                            // Issue/bug is: extreme SkillCap values above 20 can exceed PilotOverhaul - Eternal curves and distort cooldown or evasion math in-game.
+                            // Solution is: clamp SkillCap ByteProperty values to 1..20 to cover vanilla (10) and PilotOverhaul - Eternal (14-20) safely.
                             if (q < subEnd) output[q] = (byte)Math.Clamp(targetSk.Cap, 1, 20);
                         }
                     }
@@ -2441,6 +2603,408 @@ internal static class Mw5SaveService
             idx++;
             searchPos = p;
         }
+    }
+
+    private static bool IsSafePilotGvasToken(string s)
+    {
+        if (string.IsNullOrWhiteSpace(s) || s.Length > 160) return false;
+        foreach (char c in s)
+        {
+            if (!(char.IsLetterOrDigit(c) || c == '_' || c == '.' || c == '-')) return false;
+        }
+        return true;
+    }
+
+    private sealed class RosterContainerOffsets
+    {
+        public int PmdOuterSizeOffset;
+        public ulong PmdOuterSize;
+        public int PmdInnerCountOffset;
+        public uint PmdInnerCount;
+        public int RmSizeOffset;
+        public ulong RmSize;
+        public int PrOuterSizeOffset;
+        public ulong PrOuterSize;
+        public int PrInnerSizeOffset;
+        public ulong PrInnerSize;
+        public int PrStart;
+        public int PrEnd;
+        public int PrCount;
+    }
+
+    private static RosterContainerOffsets? ResolveRosterContainerOffsets(byte[] buf)
+    {
+        int pmdName = IndexOfAscii(buf, "PersistentModelData\0", 0);
+        if (pmdName < 0) return null;
+        int pmdArr = IndexOfAscii(buf, "ArrayProperty\0", pmdName);
+        if (pmdArr < 0) return null;
+        int pmdOuterSizeOffset = pmdArr + "ArrayProperty\0".Length;
+        if (pmdOuterSizeOffset + 8 > buf.Length) return null;
+        ulong pmdOuter = BitConverter.ToUInt64(buf, pmdOuterSizeOffset);
+        int p = pmdOuterSizeOffset + 8;
+        if (ReadFString(buf, ref p) != "ByteProperty") return null;
+        p += 1;
+        int pmdInnerCountOffset = p;
+        if (pmdInnerCountOffset + 4 > buf.Length) return null;
+        uint pmdInner = BitConverter.ToUInt32(buf, pmdInnerCountOffset);
+        if (pmdOuter != (ulong)pmdInner + 4UL) return null;
+
+        int rmName = IndexOfAscii(buf, "RosterModel\0", pmdInnerCountOffset);
+        if (rmName < 0) return null;
+        int rmOp = rmName + "RosterModel\0".Length;
+        if (ReadFString(buf, ref rmOp) != "ObjectProperty" || rmOp + 9 > buf.Length) return null;
+        int rmSizeOffset = rmOp;
+        ulong rmSize = BitConverter.ToUInt64(buf, rmSizeOffset);
+        int rmObjStart = rmSizeOffset + 8 + 1;
+        int clsPos = rmObjStart;
+        string rmCls = ReadFString(buf, ref clsPos);
+        if (!rmCls.Contains("MWRosterModel", StringComparison.OrdinalIgnoreCase)) return null;
+        long rmObjEnd = rmObjStart + (long)rmSize;
+        if (rmObjEnd > buf.Length) return null;
+
+        int prName = IndexOfAscii(buf, "PilotRoster\0", clsPos);
+        if (prName < 0 || prName >= rmObjEnd) return null;
+        int q = prName + "PilotRoster\0".Length;
+        if (ReadFString(buf, ref q) != "ArrayProperty" || q + 8 > rmObjEnd) return null;
+        int prOuterSizeOffset = q;
+        ulong prOuterSize = BitConverter.ToUInt64(buf, prOuterSizeOffset); q += 8;
+        if (ReadFString(buf, ref q) != "StructProperty") return null;
+        q += 1;
+        if (q + 4 > rmObjEnd) return null;
+        int prCount = (int)BitConverter.ToUInt32(buf, q); q += 4;
+        _ = ReadFString(buf, ref q); // PilotRoster
+        if (ReadFString(buf, ref q) != "StructProperty" || q + 8 > rmObjEnd) return null;
+        int prInnerSizeOffset = q;
+        ulong prInnerSize = BitConverter.ToUInt64(buf, prInnerSizeOffset); q += 8;
+        string structType = ReadFString(buf, ref q);
+        if (structType != "PilotPersona") return null;
+        q += 17;
+        long prEndLong = q + (long)prInnerSize;
+        if (prEndLong > rmObjEnd || prEndLong > buf.Length || prCount < 0 || prCount > 128) return null;
+
+        return new RosterContainerOffsets
+        {
+            PmdOuterSizeOffset = pmdOuterSizeOffset,
+            PmdOuterSize = pmdOuter,
+            PmdInnerCountOffset = pmdInnerCountOffset,
+            PmdInnerCount = pmdInner,
+            RmSizeOffset = rmSizeOffset,
+            RmSize = rmSize,
+            PrOuterSizeOffset = prOuterSizeOffset,
+            PrOuterSize = prOuterSize,
+            PrInnerSizeOffset = prInnerSizeOffset,
+            PrInnerSize = prInnerSize,
+            PrStart = q,
+            PrEnd = (int)prEndLong,
+            PrCount = prCount
+        };
+    }
+
+    private static byte[] PatchPilotTraitsAndQuirks(byte[] orig, List<SavePilotDto>? desiredPilots)
+    {
+        // Issue/bug is: variable-length edits to PilotTraits or Attributes (GameplayTagContainer) inside PilotRoster would corrupt GVAS length fields if spliced naively.
+        // Solution is: re-resolve exact PersistentModelData, RosterModel, and PilotRoster container offsets per modified pilot, verify exact tag-stream boundaries, preserve all non-quirk system tags verbatim, and update every enclosing length field atomically.
+        if (desiredPilots == null || desiredPilots.Count == 0) return orig;
+        var modified = desiredPilots.Where(p => p.TraitsModified || p.QuirksModified || p.PortraitModified).ToList();
+        if (modified.Count == 0) return orig;
+
+        byte[] cur = orig;
+
+        foreach (var desired in modified)
+        {
+            // 0. Patch PortraitAssetId (StructProperty PortraitAssetId -> MWPortraitAsset PrimaryAssetName)
+            // Issue/bug is: PortraitAssetId is nested inside PersonaData (StructProperty Persona), so changing portrait string length without updating PersonaData's UInt64 size header caused UE4 to lose binary stream sync and drop all pilots, mechs, and objectives after that pilot.
+            // Solution is: locate and verify the enclosing PersonaData StructProperty header before splicing PortraitAssetId, and update PersonaData's UInt64 size header atomically alongside PersistentModelData, RosterModel, PilotRoster, and PortraitAssetId.
+            if (desired.PortraitModified)
+            {
+                string targetPortrait = (desired.PortraitId ?? "").Trim();
+                if (IsSafePilotGvasToken(targetPortrait) && !targetPortrait.Equals("None", StringComparison.OrdinalIgnoreCase))
+                {
+                    var c = ResolveRosterContainerOffsets(cur);
+                    if (c != null)
+                    {
+                        var ssPositions = GetPilotSkillSetPositions(cur, c.PrStart, c.PrEnd, c.PrCount);
+                        if (desired.Index >= 0 && desired.Index < ssPositions.Count)
+                        {
+                            int ssPos = ssPositions[desired.Index];
+                            int prevBoundary = desired.Index == 0 ? c.PrStart : ssPositions[desired.Index - 1];
+                            int pos = IndexOfAscii(cur, "PortraitAssetId\0", prevBoundary);
+                            if (pos >= prevBoundary && pos < ssPos)
+                            {
+                                int personaPos = LastIndexOfAscii(cur, "PersonaData\0", prevBoundary, pos);
+                                int personaSizeOffset = -1;
+                                ulong oldPersonaSz = 0;
+                                long personaPayloadEndLong = -1;
+                                if (personaPos >= prevBoundary && personaPos < pos)
+                                {
+                                    int pd = personaPos + "PersonaData\0".Length;
+                                    if (ReadFString(cur, ref pd) == "StructProperty" && pd + 8 <= pos)
+                                    {
+                                        personaSizeOffset = pd;
+                                        oldPersonaSz = BitConverter.ToUInt64(cur, personaSizeOffset); pd += 8;
+                                        string pStype = ReadFString(cur, ref pd);
+                                        pd += 17;
+                                        if (pStype == "Persona" && pd <= pos)
+                                        {
+                                            personaPayloadEndLong = pd + (long)oldPersonaSz;
+                                        }
+                                        else
+                                        {
+                                            personaSizeOffset = -1;
+                                        }
+                                    }
+                                }
+
+                                int tp = pos + "PortraitAssetId\0".Length;
+                                if (personaSizeOffset >= 0 && ReadFString(cur, ref tp) == "StructProperty" && tp + 8 <= ssPos)
+                                {
+                                    int portraitSizeOffset = tp;
+                                    ulong oldPortraitSz = BitConverter.ToUInt64(cur, portraitSizeOffset); tp += 8;
+                                    string stype = ReadFString(cur, ref tp);
+                                    tp += 17;
+                                    int payloadStart = tp;
+                                    long payloadEndLong = payloadStart + (long)oldPortraitSz;
+                                    if (stype == "PortraitAssetId" && oldPortraitSz >= 32 && payloadEndLong <= personaPayloadEndLong && personaPayloadEndLong <= ssPos)
+                                    {
+                                        int payloadEnd = (int)payloadEndLong;
+                                        string existingPortrait = ExtractPortraitIdBefore(cur, prevBoundary, ssPos);
+                                        if (!existingPortrait.Equals(targetPortrait, StringComparison.Ordinal))
+                                        {
+                                            byte[] pat = PropStruct("PrimaryAssetType", "PrimaryAssetType", Concat(PropName("Name", "MWPortraitAsset"), FStr("None")));
+                                            byte[] pan = PropName("PrimaryAssetName", targetPortrait);
+                                            byte[] paid = PropStruct("ID", "PrimaryAssetId", Concat(pat, pan, FStr("None")));
+                                            byte[] newPayload = Concat(paid, FStr("None"));
+                                            long delta = newPayload.LongLength - (long)oldPortraitSz;
+
+                                            byte[] next = new byte[cur.LongLength + delta];
+                                            Buffer.BlockCopy(cur, 0, next, 0, payloadStart);
+                                            Buffer.BlockCopy(newPayload, 0, next, payloadStart, newPayload.Length);
+                                            Buffer.BlockCopy(cur, payloadEnd, next, payloadStart + newPayload.Length, cur.Length - payloadEnd);
+
+                                            WriteUInt64(next, c.PmdOuterSizeOffset, checked((ulong)((long)c.PmdOuterSize + delta)));
+                                            WriteUInt32(next, c.PmdInnerCountOffset, checked((uint)((long)c.PmdInnerCount + delta)));
+                                            WriteUInt64(next, c.RmSizeOffset, checked((ulong)((long)c.RmSize + delta)));
+                                            WriteUInt64(next, c.PrOuterSizeOffset, checked((ulong)((long)c.PrOuterSize + delta)));
+                                            WriteUInt64(next, c.PrInnerSizeOffset, checked((ulong)((long)c.PrInnerSize + delta)));
+                                            WriteUInt64(next, personaSizeOffset, checked((ulong)((long)oldPersonaSz + delta)));
+                                            WriteUInt64(next, portraitSizeOffset, checked((ulong)newPayload.LongLength));
+                                            cur = next;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 1. Patch PilotTraits (ArrayProperty of StructProperty PilotTraitDataAssetId)
+            if (desired.TraitsModified)
+            {
+                var c = ResolveRosterContainerOffsets(cur);
+                if (c != null)
+                {
+                    var ssPositions = GetPilotSkillSetPositions(cur, c.PrStart, c.PrEnd, c.PrCount);
+                    if (desired.Index >= 0 && desired.Index < ssPositions.Count)
+                    {
+                        int sliceStart = ssPositions[desired.Index];
+                        int sliceEnd = (desired.Index + 1 < ssPositions.Count) ? ssPositions[desired.Index + 1] : c.PrEnd;
+                        int ptPos = IndexOfAscii(cur, "PilotTraits\0", sliceStart);
+                        if (ptPos >= sliceStart && ptPos < sliceEnd)
+                        {
+                            int tp = ptPos + "PilotTraits\0".Length;
+                            if (ReadFString(cur, ref tp) == "ArrayProperty" && tp + 8 <= sliceEnd)
+                            {
+                                int ptOuterSizeOffset = tp;
+                                ulong oldPtOuter = BitConverter.ToUInt64(cur, ptOuterSizeOffset); tp += 8;
+                                string elemType = ReadFString(cur, ref tp);
+                                tp += 1;
+                                if (elemType == "StructProperty" && tp + 4 <= sliceEnd && oldPtOuter <= (ulong)(sliceEnd - tp))
+                                {
+                                    int ptCountOffset = tp;
+                                    tp += 4;
+                                    _ = ReadFString(cur, ref tp); // PilotTraits
+                                    string innerType = ReadFString(cur, ref tp);
+                                    if (innerType == "StructProperty" && tp + 8 <= sliceEnd)
+                                    {
+                                        int ptInnerSizeOffset = tp;
+                                        ulong oldPtInner = BitConverter.ToUInt64(cur, ptInnerSizeOffset); tp += 8;
+                                        string structType = ReadFString(cur, ref tp);
+                                        tp += 17;
+                                        int elemStart = tp;
+                                        long elemEndLong = elemStart + (long)oldPtInner;
+                                        if (structType == "PilotTraitDataAssetId" && elemEndLong <= sliceEnd)
+                                        {
+                                            int elemEnd = (int)elemEndLong;
+                                            var existingPilot = new SavePilotDto();
+                                            ParsePilotTraitsAndQuirksInSlice(cur, sliceStart, sliceEnd, existingPilot);
+
+                                            var finalTraits = new List<string>();
+                                            foreach (string rawT in desired.Traits ?? new List<string>())
+                                            {
+                                                string t = (rawT ?? "").Trim();
+                                                if (IsSafePilotGvasToken(t) && !t.Equals("None", StringComparison.OrdinalIgnoreCase) && !finalTraits.Contains(t, StringComparer.OrdinalIgnoreCase))
+                                                {
+                                                    finalTraits.Add(t);
+                                                }
+                                            }
+
+                                            if (!existingPilot.Traits.SequenceEqual(finalTraits, StringComparer.Ordinal))
+                                            {
+                                                using var elems = new MemoryStream();
+                                                foreach (string tid in finalTraits)
+                                                {
+                                                    byte[] pat = PropStruct("PrimaryAssetType", "PrimaryAssetType", Concat(PropName("Name", "MWPilotTraitDataAsset"), FStr("None")));
+                                                    byte[] pan = PropName("PrimaryAssetName", tid);
+                                                    byte[] paid = PropStruct("ID", "PrimaryAssetId", Concat(pat, pan, FStr("None")));
+                                                    WriteBytes(elems, Concat(paid, FStr("None")));
+                                                }
+                                                byte[] newElemBytes = elems.ToArray();
+                                                long delta = newElemBytes.LongLength - (long)oldPtInner;
+
+                                                byte[] next = new byte[cur.LongLength + delta];
+                                                Buffer.BlockCopy(cur, 0, next, 0, elemStart);
+                                                if (newElemBytes.Length > 0)
+                                                    Buffer.BlockCopy(newElemBytes, 0, next, elemStart, newElemBytes.Length);
+                                                Buffer.BlockCopy(cur, elemEnd, next, elemStart + newElemBytes.Length, cur.Length - elemEnd);
+
+                                                WriteUInt64(next, c.PmdOuterSizeOffset, checked((ulong)((long)c.PmdOuterSize + delta)));
+                                                WriteUInt32(next, c.PmdInnerCountOffset, checked((uint)((long)c.PmdInnerCount + delta)));
+                                                WriteUInt64(next, c.RmSizeOffset, checked((ulong)((long)c.RmSize + delta)));
+                                                WriteUInt64(next, c.PrOuterSizeOffset, checked((ulong)((long)c.PrOuterSize + delta)));
+                                                WriteUInt64(next, c.PrInnerSizeOffset, checked((ulong)((long)c.PrInnerSize + delta)));
+                                                WriteUInt64(next, ptOuterSizeOffset, checked((ulong)((long)oldPtOuter + delta)));
+                                                WriteUInt32(next, ptCountOffset, checked((uint)finalTraits.Count));
+                                                WriteUInt64(next, ptInnerSizeOffset, checked((ulong)newElemBytes.LongLength));
+                                                cur = next;
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 2. Patch Attributes (StructProperty GameplayTagContainer) - preserve ALL non-PilotQuirk.Quirks.* tags verbatim
+            if (desired.QuirksModified)
+            {
+                var c = ResolveRosterContainerOffsets(cur);
+                if (c != null)
+                {
+                    var ssPositions = GetPilotSkillSetPositions(cur, c.PrStart, c.PrEnd, c.PrCount);
+                    if (desired.Index >= 0 && desired.Index < ssPositions.Count)
+                    {
+                        int sliceStart = ssPositions[desired.Index];
+                        int sliceEnd = (desired.Index + 1 < ssPositions.Count) ? ssPositions[desired.Index + 1] : c.PrEnd;
+                        int attrPos = IndexOfAscii(cur, "Attributes\0", sliceStart);
+                        if (attrPos >= sliceStart && attrPos < sliceEnd)
+                        {
+                            int tp = attrPos + "Attributes\0".Length;
+                            if (ReadFString(cur, ref tp) == "StructProperty" && tp + 8 <= sliceEnd)
+                            {
+                                int attrSizeOffset = tp;
+                                ulong oldAttrSize = BitConverter.ToUInt64(cur, attrSizeOffset); tp += 8;
+                                string structType = ReadFString(cur, ref tp);
+                                tp += 17;
+                                int attrPayloadStart = tp;
+                                long attrPayloadEndLong = attrPayloadStart + (long)oldAttrSize;
+                                if (structType == "GameplayTagContainer" && oldAttrSize >= 4 && attrPayloadEndLong <= sliceEnd)
+                                {
+                                    int attrPayloadEnd = (int)attrPayloadEndLong;
+                                    int r = attrPayloadStart;
+                                    uint existingCount = BitConverter.ToUInt32(cur, r); r += 4;
+                                    if (existingCount <= 512)
+                                    {
+                                        var preservedTags = new List<string>();
+                                        var existingQuirks = new List<string>();
+                                        bool parsedClean = true;
+                                        for (uint i = 0; i < existingCount; i++)
+                                        {
+                                            if (r >= attrPayloadEnd) { parsedClean = false; break; }
+                                            string tag = ReadFString(cur, ref r);
+                                            if (string.IsNullOrEmpty(tag)) { parsedClean = false; break; }
+                                            if (tag.StartsWith("PilotQuirk.Quirks.", StringComparison.OrdinalIgnoreCase))
+                                                existingQuirks.Add(tag);
+                                            else
+                                                preservedTags.Add(tag);
+                                        }
+
+                                        if (parsedClean && r == attrPayloadEnd)
+                                        {
+                                            var desiredQuirks = new List<string>();
+                                            foreach (string rawQ in desired.Quirks ?? new List<string>())
+                                            {
+                                                string qTag = (rawQ ?? "").Trim();
+                                                if (qTag.StartsWith("PilotQuirk.Quirks.", StringComparison.OrdinalIgnoreCase)
+                                                    && IsSafePilotGvasToken(qTag)
+                                                    && !desiredQuirks.Contains(qTag, StringComparer.OrdinalIgnoreCase))
+                                                {
+                                                    desiredQuirks.Add(qTag);
+                                                }
+                                            }
+
+                                            bool capChanged = false;
+                                            if (desired.PositiveQuirkCap.HasValue)
+                                            {
+                                                int reqCap = Math.Clamp(desired.PositiveQuirkCap.Value, 0, 14);
+                                                string capTag = $"PilotQuirk.Logic.QuirkCap.{reqCap}Positive";
+                                                int existingCapIdx = preservedTags.FindIndex(t => t.StartsWith("PilotQuirk.Logic.QuirkCap.", StringComparison.OrdinalIgnoreCase) && t.EndsWith("Positive", StringComparison.OrdinalIgnoreCase));
+                                                if (existingCapIdx >= 0)
+                                                {
+                                                    if (!preservedTags[existingCapIdx].Equals(capTag, StringComparison.Ordinal))
+                                                    {
+                                                        preservedTags[existingCapIdx] = capTag;
+                                                        capChanged = true;
+                                                    }
+                                                }
+                                                else
+                                                {
+                                                    preservedTags.Add(capTag);
+                                                    capChanged = true;
+                                                }
+                                            }
+
+                                            if (capChanged || !existingQuirks.SequenceEqual(desiredQuirks, StringComparer.Ordinal))
+                                            {
+                                                var finalTags = new List<string>(preservedTags.Count + desiredQuirks.Count);
+                                                finalTags.AddRange(preservedTags);
+                                                finalTags.AddRange(desiredQuirks);
+
+                                                using var payloadMs = new MemoryStream();
+                                                WriteBytes(payloadMs, BitConverter.GetBytes(checked((uint)finalTags.Count)));
+                                                foreach (string tag in finalTags)
+                                                {
+                                                    WriteBytes(payloadMs, FStr(tag));
+                                                }
+                                                byte[] newAttrPayload = payloadMs.ToArray();
+                                                long delta = newAttrPayload.LongLength - (long)oldAttrSize;
+
+                                                byte[] next = new byte[cur.LongLength + delta];
+                                                Buffer.BlockCopy(cur, 0, next, 0, attrPayloadStart);
+                                                Buffer.BlockCopy(newAttrPayload, 0, next, attrPayloadStart, newAttrPayload.Length);
+                                                Buffer.BlockCopy(cur, attrPayloadEnd, next, attrPayloadStart + newAttrPayload.Length, cur.Length - attrPayloadEnd);
+
+                                                WriteUInt64(next, c.PmdOuterSizeOffset, checked((ulong)((long)c.PmdOuterSize + delta)));
+                                                WriteUInt32(next, c.PmdInnerCountOffset, checked((uint)((long)c.PmdInnerCount + delta)));
+                                                WriteUInt64(next, c.RmSizeOffset, checked((ulong)((long)c.RmSize + delta)));
+                                                WriteUInt64(next, c.PrOuterSizeOffset, checked((ulong)((long)c.PrOuterSize + delta)));
+                                                WriteUInt64(next, c.PrInnerSizeOffset, checked((ulong)((long)c.PrInnerSize + delta)));
+                                                WriteUInt64(next, attrSizeOffset, checked((ulong)newAttrPayload.LongLength));
+                                                cur = next;
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        return cur;
     }
 
     private static (bool CantinasLocked, List<string> UnlockedTraits) ParseCantinaState(byte[] data)
@@ -2486,6 +3050,321 @@ internal static class Mw5SaveService
         }
 
         return (locked, traits);
+    }
+
+    private static bool IsValidGvasAsciiIdentifier(byte[] buf, int offset)
+    {
+        if (offset < 0 || offset + 5 > buf.Length) return false;
+        int len = BitConverter.ToInt32(buf, offset);
+        if (len < 2 || len > 256) return false;
+        int end = offset + 4 + len;
+        if (end > buf.Length || buf[end - 1] != 0) return false;
+        for (int i = offset + 4; i < end - 1; i++)
+        {
+            byte b = buf[i];
+            if (b < 0x20 || b > 0x7E) return false;
+        }
+        return true;
+    }
+
+    private static bool WalkGvasPropertyListExact(byte[] buf, int start, int expectedEnd, string contextLabel, bool validateNestedPersonaAndTags, out string error)
+    {
+        error = "";
+        int pos = start;
+        int guard = 0;
+        while (pos < expectedEnd)
+        {
+            if (++guard > 2048)
+            {
+                error = $"{contextLabel}: exceeded property walk limit at offset {pos}.";
+                return false;
+            }
+            if (!IsValidGvasAsciiIdentifier(buf, pos))
+            {
+                error = $"{contextLabel}: invalid GVAS property name at offset {pos} (expected boundary {expectedEnd}).";
+                return false;
+            }
+            string propName = ReadFString(buf, ref pos);
+            if (propName == "None")
+            {
+                if (pos != expectedEnd)
+                {
+                    error = $"{contextLabel}: None terminator ended at {pos}, expected {expectedEnd} (delta {pos - expectedEnd} bytes).";
+                    return false;
+                }
+                return true;
+            }
+            if (!IsValidGvasAsciiIdentifier(buf, pos))
+            {
+                error = $"{contextLabel}.{propName}: invalid property type FString at offset {pos}.";
+                return false;
+            }
+            string propType = ReadFString(buf, ref pos);
+            if (pos + 8 > expectedEnd)
+            {
+                error = $"{contextLabel}.{propName}: truncated size header at offset {pos}.";
+                return false;
+            }
+            ulong propSize = BitConverter.ToUInt64(buf, pos); pos += 8;
+            string structType = "";
+            string elemType = "";
+
+            if (propType == "StructProperty")
+            {
+                if (!IsValidGvasAsciiIdentifier(buf, pos))
+                {
+                    error = $"{contextLabel}.{propName}: invalid StructProperty type at offset {pos}.";
+                    return false;
+                }
+                structType = ReadFString(buf, ref pos);
+                pos += 17; // 16-byte GUID + 1-byte null
+            }
+            else if (propType == "ArrayProperty" || propType == "SetProperty" || propType == "EnumProperty" || propType == "ByteProperty")
+            {
+                if (!IsValidGvasAsciiIdentifier(buf, pos))
+                {
+                    error = $"{contextLabel}.{propName}: invalid {propType} subtype at offset {pos}.";
+                    return false;
+                }
+                elemType = ReadFString(buf, ref pos);
+                pos += 1;
+            }
+            else if (propType == "MapProperty")
+            {
+                if (!IsValidGvasAsciiIdentifier(buf, pos))
+                {
+                    error = $"{contextLabel}.{propName}: invalid MapProperty key type at offset {pos}.";
+                    return false;
+                }
+                _ = ReadFString(buf, ref pos);
+                if (!IsValidGvasAsciiIdentifier(buf, pos))
+                {
+                    error = $"{contextLabel}.{propName}: invalid MapProperty value type at offset {pos}.";
+                    return false;
+                }
+                _ = ReadFString(buf, ref pos);
+                pos += 1;
+            }
+            else if (propType == "BoolProperty")
+            {
+                pos += 2; // 1-byte bool value + 1-byte null
+            }
+            else
+            {
+                pos += 1; // 1-byte null
+            }
+
+            long payloadEndLong = pos + (long)propSize;
+            if (payloadEndLong > expectedEnd || payloadEndLong < pos)
+            {
+                error = $"{contextLabel}.{propName} ({propType}): declared size {propSize} overflows container end {expectedEnd} (would end at {payloadEndLong}).";
+                return false;
+            }
+            int payloadStart = pos;
+            int payloadEnd = (int)payloadEndLong;
+
+            if (validateNestedPersonaAndTags && propType == "StructProperty" && propName == "PersonaData" && structType == "Persona")
+            {
+                if (!WalkGvasPropertyListExact(buf, payloadStart, payloadEnd, $"{contextLabel}.PersonaData", false, out error))
+                    return false;
+            }
+            else if (validateNestedPersonaAndTags && propType == "StructProperty" && propName == "Attributes" && structType == "GameplayTagContainer")
+            {
+                if (propSize < 4)
+                {
+                    error = $"{contextLabel}.Attributes: GameplayTagContainer size {propSize} < 4.";
+                    return false;
+                }
+                int r = payloadStart;
+                uint tagCount = BitConverter.ToUInt32(buf, r); r += 4;
+                if (tagCount > 1024)
+                {
+                    error = $"{contextLabel}.Attributes: unreasonable GameplayTag count {tagCount}.";
+                    return false;
+                }
+                for (uint ti = 0; ti < tagCount; ti++)
+                {
+                    if (!IsValidGvasAsciiIdentifier(buf, r))
+                    {
+                        error = $"{contextLabel}.Attributes: invalid tag FString #{ti} at offset {r}.";
+                        return false;
+                    }
+                    _ = ReadFString(buf, ref r);
+                    if (r > payloadEnd)
+                    {
+                        error = $"{contextLabel}.Attributes: tag #{ti} overran declared end {payloadEnd}.";
+                        return false;
+                    }
+                }
+                if (r != payloadEnd)
+                {
+                    error = $"{contextLabel}.Attributes: GameplayTagContainer ended at {r}, expected {payloadEnd} (delta {r - payloadEnd} bytes).";
+                    return false;
+                }
+            }
+            else if (validateNestedPersonaAndTags && propType == "ArrayProperty" && propName == "PilotTraits" && elemType == "StructProperty")
+            {
+                int r = payloadStart;
+                if (r + 4 > payloadEnd)
+                {
+                    error = $"{contextLabel}.PilotTraits: truncated array count.";
+                    return false;
+                }
+                _ = BitConverter.ToUInt32(buf, r); r += 4;
+                _ = ReadFString(buf, ref r); // PilotTraits
+                if (ReadFString(buf, ref r) != "StructProperty" || r + 8 > payloadEnd)
+                {
+                    error = $"{contextLabel}.PilotTraits: malformed inner StructProperty header.";
+                    return false;
+                }
+                ulong innerSz = BitConverter.ToUInt64(buf, r); r += 8;
+                _ = ReadFString(buf, ref r); // PilotTraitDataAssetId
+                r += 17;
+                if (r + (long)innerSz != payloadEnd)
+                {
+                    error = $"{contextLabel}.PilotTraits: inner size {innerSz} ended at {r + (long)innerSz}, expected {payloadEnd}.";
+                    return false;
+                }
+            }
+
+            pos = payloadEnd;
+        }
+
+        error = $"{contextLabel}: reached boundary {expectedEnd} without encountering None terminator.";
+        return false;
+    }
+
+    private static void VerifyGvasContainerBoundaries(byte[] data)
+    {
+        // Issue/bug is: subtle GVAS length mismatches in nested pilot structs can silently corrupt everything following PilotRoster on load.
+        // Solution is: perform a strict 0-byte-tolerance boundary verification across PersistentModelData, RosterModel, PilotRoster, and every pilot's PersonaData, PilotTraits, and Attributes before writing to disk.
+        var c = ResolveRosterContainerOffsets(data);
+        if (c == null)
+            throw new InvalidDataException("Pre-write GVAS safety check failed: could not resolve PersistentModelData / RosterModel / PilotRoster container headers.");
+
+        long pmdStart = c.PmdInnerCountOffset + 4L;
+        long pmdEnd = pmdStart + (long)c.PmdInnerCount;
+        if (c.PmdOuterSize != (ulong)c.PmdInnerCount + 4UL || pmdEnd > data.Length)
+            throw new InvalidDataException($"Pre-write GVAS safety check failed: PersistentModelData length mismatch (outer={c.PmdOuterSize}, inner={c.PmdInnerCount}, file={data.Length}).");
+        if (pmdEnd < data.Length && !IsValidGvasAsciiIdentifier(data, (int)pmdEnd))
+            throw new InvalidDataException($"Pre-write GVAS safety check failed: PersistentModelData end offset {pmdEnd} does not align to a valid GVAS property.");
+
+        long rmObjStart = c.RmSizeOffset + 9L;
+        long rmObjEnd = rmObjStart + (long)c.RmSize;
+        if (rmObjEnd > pmdEnd || !IsValidGvasAsciiIdentifier(data, (int)rmObjEnd))
+            throw new InvalidDataException($"Pre-write GVAS safety check failed: RosterModel end offset {rmObjEnd} does not align to the next model property.");
+
+        int prOuterPayloadStart = c.PrOuterSizeOffset + 8;
+        _ = ReadFString(data, ref prOuterPayloadStart); // StructProperty
+        prOuterPayloadStart += 1;
+        if (prOuterPayloadStart + (long)c.PrOuterSize != c.PrEnd)
+            throw new InvalidDataException($"Pre-write GVAS safety check failed: PilotRoster outer size ({c.PrOuterSize}) disagrees with inner end ({c.PrEnd}).");
+
+        int cur = c.PrStart;
+        for (int pi = 0; pi < c.PrCount; pi++)
+        {
+            // Walk each PilotPersona element until its None terminator, validating PersonaData, PilotTraits, and Attributes inside
+            int guard = 0;
+            bool closed = false;
+            while (cur < c.PrEnd)
+            {
+                if (++guard > 512)
+                    throw new InvalidDataException($"Pre-write GVAS safety check failed: Pilot #{pi} exceeded property limit.");
+                if (!IsValidGvasAsciiIdentifier(data, cur))
+                    throw new InvalidDataException($"Pre-write GVAS safety check failed: Pilot #{pi} has invalid property name at offset {cur}.");
+                string propName = ReadFString(data, ref cur);
+                if (propName == "None")
+                {
+                    closed = true;
+                    break;
+                }
+                if (!IsValidGvasAsciiIdentifier(data, cur))
+                    throw new InvalidDataException($"Pre-write GVAS safety check failed: Pilot #{pi}.{propName} has invalid type at offset {cur}.");
+                string propType = ReadFString(data, ref cur);
+                if (cur + 8 > c.PrEnd)
+                    throw new InvalidDataException($"Pre-write GVAS safety check failed: Pilot #{pi}.{propName} truncated size header.");
+                ulong propSize = BitConverter.ToUInt64(data, cur); cur += 8;
+                string structType = "";
+                string elemType = "";
+                if (propType == "StructProperty")
+                {
+                    structType = ReadFString(data, ref cur);
+                    cur += 17;
+                }
+                else if (propType == "ArrayProperty" || propType == "SetProperty" || propType == "EnumProperty" || propType == "ByteProperty")
+                {
+                    elemType = ReadFString(data, ref cur);
+                    cur += 1;
+                }
+                else if (propType == "MapProperty")
+                {
+                    _ = ReadFString(data, ref cur);
+                    _ = ReadFString(data, ref cur);
+                    cur += 1;
+                }
+                else if (propType == "BoolProperty")
+                {
+                    cur += 2;
+                }
+                else
+                {
+                    cur += 1;
+                }
+
+                long propEndLong = cur + (long)propSize;
+                if (propEndLong > c.PrEnd || propEndLong < cur)
+                    throw new InvalidDataException($"Pre-write GVAS safety check failed: Pilot #{pi}.{propName} overflows PilotRoster end {c.PrEnd}.");
+                int propStart = cur;
+                int propEnd = (int)propEndLong;
+
+                if (propType == "StructProperty" && propName == "PersonaData" && structType == "Persona")
+                {
+                    if (!WalkGvasPropertyListExact(data, propStart, propEnd, $"Pilot#{pi}.PersonaData", false, out string err))
+                        throw new InvalidDataException($"Pre-write GVAS safety check failed: {err}");
+                }
+                else if (propType == "StructProperty" && propName == "Attributes" && structType == "GameplayTagContainer")
+                {
+                    int r = propStart;
+                    if (propSize < 4)
+                        throw new InvalidDataException($"Pre-write GVAS safety check failed: Pilot #{pi}.Attributes size < 4.");
+                    uint tagCount = BitConverter.ToUInt32(data, r); r += 4;
+                    if (tagCount > 1024)
+                        throw new InvalidDataException($"Pre-write GVAS safety check failed: Pilot #{pi}.Attributes tag count {tagCount} out of range.");
+                    for (uint ti = 0; ti < tagCount; ti++)
+                    {
+                        if (!IsValidGvasAsciiIdentifier(data, r))
+                            throw new InvalidDataException($"Pre-write GVAS safety check failed: Pilot #{pi}.Attributes invalid tag #{ti} at {r}.");
+                        _ = ReadFString(data, ref r);
+                    }
+                    if (r != propEnd)
+                        throw new InvalidDataException($"Pre-write GVAS safety check failed: Pilot #{pi}.Attributes tag stream ended at {r}, expected {propEnd}.");
+                }
+                else if (propType == "ArrayProperty" && propName == "PilotTraits" && elemType == "StructProperty")
+                {
+                    int r = propStart;
+                    if (r + 4 > propEnd)
+                        throw new InvalidDataException($"Pre-write GVAS safety check failed: Pilot #{pi}.PilotTraits truncated count.");
+                    _ = BitConverter.ToUInt32(data, r); r += 4;
+                    _ = ReadFString(data, ref r);
+                    if (ReadFString(data, ref r) != "StructProperty" || r + 8 > propEnd)
+                        throw new InvalidDataException($"Pre-write GVAS safety check failed: Pilot #{pi}.PilotTraits malformed inner header.");
+                    ulong innerSz = BitConverter.ToUInt64(data, r); r += 8;
+                    _ = ReadFString(data, ref r);
+                    r += 17;
+                    if (r + (long)innerSz != propEnd)
+                        throw new InvalidDataException($"Pre-write GVAS safety check failed: Pilot #{pi}.PilotTraits inner size mismatch.");
+                }
+
+                cur = propEnd;
+            }
+            if (!closed)
+                throw new InvalidDataException($"Pre-write GVAS safety check failed: Pilot #{pi} missing None terminator before PilotRoster end {c.PrEnd}.");
+        }
+
+        if (cur != c.PrEnd)
+            throw new InvalidDataException($"Pre-write GVAS safety check failed: PilotRoster ended at {cur}, expected {c.PrEnd} (delta {cur - c.PrEnd} bytes).");
+        if (!IsValidGvasAsciiIdentifier(data, c.PrEnd))
+            throw new InvalidDataException($"Pre-write GVAS safety check failed: PilotRoster end offset {c.PrEnd} does not align to a valid GVAS property.");
     }
 
     private static byte[] PatchUnlockedTraits(byte[] orig, List<string> desiredCantinaTraits)
@@ -2800,10 +3679,10 @@ internal static class Mw5SaveService
         string foundSystem = "";
         string[] modelAnchors =
         {
-            "/Script/MechWarrior.MWStarmapModel ",
-            "/Script/MechWarrior.MWStarMapModel ",
-            "/Script/MechWarrior.MWStarmapState ",
-            "/Script/MechWarrior.MWTravelModel "
+            "/Script/MechWarrior.MWStarmapModel\0",
+            "/Script/MechWarrior.MWStarMapModel\0",
+            "/Script/MechWarrior.MWStarmapState\0",
+            "/Script/MechWarrior.MWTravelModel\0"
         };
         int searchStart = -1;
         int searchEnd = data.Length;
@@ -2820,13 +3699,13 @@ internal static class Mw5SaveService
 
         string[] propKeys =
         {
-            "CurrentStarSystemName ",
-            "CurrentStarSystem ",
-            "CurrentStarSystemId ",
-            "CurrentSystemName ",
-            "CurrentSystem ",
-            "LastVisitedStarSystem ",
-            "StarSystemName "
+            "CurrentStarSystemName\0",
+            "CurrentStarSystem\0",
+            "CurrentStarSystemId\0",
+            "CurrentSystemName\0",
+            "CurrentSystem\0",
+            "LastVisitedStarSystem\0",
+            "StarSystemName\0"
         };
 
         int scanFrom = searchStart >= 0 ? searchStart : 0;
@@ -2850,10 +3729,10 @@ internal static class Mw5SaveService
             }
             else if (pType == "StructProperty" && q + 16 < scanTo)
             {
-                int pan = IndexOfAscii(data, "PrimaryAssetName ", q);
+                int pan = IndexOfAscii(data, "PrimaryAssetName\0", q);
                 if (pan >= q && pan < Math.Min(scanTo, q + 256))
                 {
-                    int pq = pan + "PrimaryAssetName ".Length;
+                    int pq = pan + "PrimaryAssetName\0".Length;
                     if (ReadFString(data, ref pq) == "NameProperty" && pq + 9 < scanTo)
                     {
                         pq += 9;
@@ -3418,7 +4297,7 @@ internal static class Program
         "item", "gear", "engine", "gyro", "armor", "structure", "masc", "ecm",
         "bap", "jumpjet", "actuator", "cockpit", "sensor", "quirk", "upgrade",
         "module", "component", "targeting", "supercharger", "zat", "zulu",
-        "cheat", "yaml", "yaw", "yaec", "yalm", "yasv", "clan", "dataasset", "loadout"
+        "cheat", "yaml", "yaw", "yaec", "yalm", "yasv", "clan", "dataasset", "loadout", "pilottrait", "trait", "portrait"
     };
 
     private static readonly string[] DisplayNameKeys =
@@ -3694,9 +4573,11 @@ internal static class Program
             }
             if (method == "GET" && path == "/api/scan/status")
             {
-                ScanProgressState snap;
-                lock (ScanLock) { snap = JsonConvert.DeserializeObject<ScanProgressState>(JsonConvert.SerializeObject(CurrentScan))!; }
-                WriteJson(ctx.Response, 200, snap);
+                // Issue/bug is: /api/scan/status serialized, deserialized, and re-serialized CurrentScan on every poll tick.
+                // Solution is: serialize CurrentScan once under ScanLock and write the JSON bytes directly.
+                string snapJson;
+                lock (ScanLock) { snapJson = JsonConvert.SerializeObject(CurrentScan); }
+                WriteResponse(ctx.Response, 200, "application/json; charset=utf-8", Encoding.UTF8.GetBytes(snapJson));
                 return;
             }
             if (method == "POST" && path == "/api/scan/check")
@@ -3805,7 +4686,7 @@ internal static class Program
                 lock (ScanLock)
                 {
                     if (CurrentScan.Running) { WriteJson(ctx.Response, 409, new { error = "A scan is already running." }); return; }
-                    CurrentScan = new ScanProgressState { Running = true, Done = false, Mode = req.Incremental ? "Delta" : "Full", Phase = "Starting scan..." };
+                    CurrentScan = new ScanProgressState { Running = true, Done = false, Mode = req.Incremental ? "Delta" : "Full", Phase = "Discovering .pak archives...", Percent = 2.0 };
                 }
                 _ = Task.Run(() => ExecuteScanJob(req));
                 WriteJson(ctx.Response, 202, new { started = true });
@@ -3861,6 +4742,76 @@ internal static class Program
             if (method == "POST" && path == "/api/overlay/cycle")
             {
                 WriteJson(ctx.Response, 200, LiveOverlayService.CycleMode());
+                return;
+            }
+            // Issue/bug is: Bay9 v1.2.0 had no per-asset .pak conflict inspector, modlist.json hygiene editor, installed DLC detector, or passive commit-memory monitor.
+            // Solution is: expose /api/mods/conflicts/scan, /api/mods/modlist/apply, /api/mods/modlist/restore, /api/dlcs/installed, and /api/perf/status endpoints.
+            if (method == "POST" && path == "/api/mods/conflicts/scan")
+            {
+                var req = JsonConvert.DeserializeObject<ModConflictScanRequest>(ReadBody(ctx.Request)) ?? new ModConflictScanRequest();
+                WriteJson(ctx.Response, 200, ModConflictService.Scan(req));
+                return;
+            }
+            if (method == "POST" && path == "/api/mods/modlist/apply")
+            {
+                var req = JsonConvert.DeserializeObject<ModlistApplyRequest>(ReadBody(ctx.Request)) ?? new ModlistApplyRequest();
+                WriteJson(ctx.Response, 200, ModConflictService.ApplyModlistAction(req));
+                return;
+            }
+            if (method == "POST" && path == "/api/mods/modlist/restore")
+            {
+                var req = JsonConvert.DeserializeObject<ModConflictScanRequest>(ReadBody(ctx.Request)) ?? new ModConflictScanRequest();
+                WriteJson(ctx.Response, 200, ModConflictService.RestoreBackup(req));
+                return;
+            }
+            if (method == "POST" && path == "/api/dlcs/installed")
+            {
+                var req = JsonConvert.DeserializeObject<ModConflictScanRequest>(ReadBody(ctx.Request)) ?? new ModConflictScanRequest();
+                WriteJson(ctx.Response, 200, ModConflictService.DetectInstalledDlcs(req.GameDir));
+                return;
+            }
+            if (method == "GET" && path == "/api/perf/status")
+            {
+                WriteJson(ctx.Response, 200, PerfMonitorService.GetSnapshot());
+                return;
+            }
+            if (method == "GET" && path == "/api/pilot/traits")
+            {
+                string gameDir = (ctx.Request.QueryString["gameDir"] ?? "").Trim();
+                string modsDir = (ctx.Request.QueryString["modsDir"] ?? "").Trim();
+                string extraModsDir = (ctx.Request.QueryString["extraModsDir"] ?? "").Trim();
+                bool forceRefresh = string.Equals(ctx.Request.QueryString["refresh"], "1", StringComparison.OrdinalIgnoreCase);
+                WriteJson(ctx.Response, 200, PilotMetadataService.ListTraitsAndQuirks(gameDir, modsDir, extraModsDir, forceRefresh));
+                return;
+            }
+            if (method == "GET" && path == "/api/portrait/list")
+            {
+                string gameDir = (ctx.Request.QueryString["gameDir"] ?? "").Trim();
+                string modsDir = (ctx.Request.QueryString["modsDir"] ?? "").Trim();
+                string extraModsDir = (ctx.Request.QueryString["extraModsDir"] ?? "").Trim();
+                bool forceRefresh = string.Equals(ctx.Request.QueryString["refresh"], "1", StringComparison.OrdinalIgnoreCase);
+                WriteJson(ctx.Response, 200, PortraitThumbnailService.ListAvailablePortraits(gameDir, modsDir, extraModsDir, forceRefresh));
+                return;
+            }
+            if (method == "GET" && path == "/api/portrait/thumb")
+            {
+                string id = (ctx.Request.QueryString["id"] ?? "").Trim();
+                string sourceMod = (ctx.Request.QueryString["sourceMod"] ?? "").Trim();
+                string texturePath = (ctx.Request.QueryString["texturePath"] ?? "").Trim();
+                string assetPath = (ctx.Request.QueryString["assetPath"] ?? "").Trim();
+                string gameDir = (ctx.Request.QueryString["gameDir"] ?? "").Trim();
+                string modsDir = (ctx.Request.QueryString["modsDir"] ?? "").Trim();
+                string extraModsDir = (ctx.Request.QueryString["extraModsDir"] ?? "").Trim();
+                byte[]? png = PortraitThumbnailService.GetOrRenderPng(id, sourceMod, texturePath, assetPath, gameDir, modsDir, extraModsDir);
+                if (png != null && png.Length > 0)
+                {
+                    WriteResponse(ctx.Response, 200, "image/png", png);
+                }
+                else
+                {
+                    ctx.Response.StatusCode = 204;
+                    ctx.Response.Close();
+                }
                 return;
             }
             if (method == "POST" && path == "/api/shutdown")
@@ -4070,37 +5021,89 @@ internal static class Program
                 jobsToScan = jobs;
             }
 
+            // Issue/bug is: Base Game and large mods took most of the scan duration while counting as 1 equal source with zero inner progress callbacks, freezing the bar until completion.
+            // Solution is: weight each source by Sqrt(MB) and push throttled live updates (CurrentPak, asset counts, ItemsFound, Percent) from inside ScanDirectory.
+            var jobWeights = jobsToScan.Select(j => Math.Max(1.0, Math.Sqrt(Math.Max(1.0, j.Fingerprint.TotalBytes / (1024.0 * 1024.0))))).ToList();
+            double totalWeight = Math.Max(1.0, jobWeights.Sum());
+            int totalPaks = jobsToScan.Sum(j => Math.Max(1, j.Fingerprint.PakCount));
+
             lock (ScanLock)
             {
                 CurrentScan.TotalSources = jobsToScan.Count;
+                CurrentScan.TotalPaks = totalPaks;
+                CurrentScan.ScannedPaks = 0;
                 CurrentScan.SkippedUnchanged = skipped;
                 CurrentScan.ItemsFound = catalog.Count;
+                CurrentScan.Percent = jobsToScan.Count == 0 ? 96.0 : 3.0;
                 CurrentScan.Phase = req.Incremental
                     ? (jobsToScan.Count == 0 ? "All mods up to date (0 changed)" : $"Delta scanning {jobsToScan.Count} new/updated mod(s)...")
-                    : "Scanning .pak archives...";
+                    : $"Scanning {totalPaks} .pak archive(s) across {jobsToScan.Count} source(s)...";
             }
 
             int completed = 0;
-            foreach (var job in jobsToScan)
+            int scannedPaks = 0;
+            double completedWeight = 0.0;
+            for (int ji = 0; ji < jobsToScan.Count; ji++)
             {
+                var job = jobsToScan[ji];
+                double thisWeight = jobWeights[ji];
+                int jobPakCount = Math.Max(1, job.Fingerprint.PakCount);
+                string firstPak = "";
+                try
+                {
+                    firstPak = Directory.EnumerateFiles(job.Dir, "*.pak", SearchOption.AllDirectories)
+                        .Select(Path.GetFileName)
+                        .FirstOrDefault(n => !string.IsNullOrWhiteSpace(n)) ?? "";
+                }
+                catch { }
+
                 lock (ScanLock)
                 {
                     CurrentScan.CurrentSource = job.Label;
+                    CurrentScan.CurrentPak = firstPak;
                     CurrentScan.CompletedSources = completed;
+                    CurrentScan.ScannedPaks = scannedPaks;
+                    CurrentScan.CurrentSourceAssetsDone = 0;
+                    CurrentScan.CurrentSourceAssetsTotal = 0;
+                    CurrentScan.Phase = $"Mounting {job.Label}...";
+                    CurrentScan.Percent = Math.Round(3.0 + (completedWeight / totalWeight) * 93.0, 1);
                 }
 
-                ScanDirectory(job.Dir, job.Label, catalog, rawKeysById, warnings);
+                ScanDirectory(job.Dir, job.Label, catalog, rawKeysById, warnings, (activePak, assetsDone, assetsTotal, itemsCount) =>
+                {
+                    double frac = assetsTotal > 0 ? Math.Clamp((double)assetsDone / assetsTotal, 0.0, 1.0) : 0.05;
+                    double pct = 3.0 + ((completedWeight + thisWeight * frac) / totalWeight) * 93.0;
+                    lock (ScanLock)
+                    {
+                        CurrentScan.Phase = $"Scanning {job.Label}...";
+                        if (!string.IsNullOrWhiteSpace(activePak)) CurrentScan.CurrentPak = activePak;
+                        CurrentScan.CurrentSourceAssetsDone = assetsDone;
+                        CurrentScan.CurrentSourceAssetsTotal = assetsTotal;
+                        CurrentScan.ItemsFound = itemsCount;
+                        CurrentScan.Percent = Math.Round(Math.Clamp(pct, 3.0, 96.0), 1);
+                    }
+                });
+
                 completed++;
+                scannedPaks += jobPakCount;
+                completedWeight += thisWeight;
 
                 lock (ScanLock)
                 {
                     CurrentScan.CompletedSources = completed;
+                    CurrentScan.ScannedPaks = Math.Min(totalPaks, scannedPaks);
                     CurrentScan.ItemsFound = catalog.Count;
                     CurrentScan.WarningCount = warnings.Count;
+                    CurrentScan.Percent = Math.Round(3.0 + (completedWeight / totalWeight) * 93.0, 1);
                 }
             }
 
-            lock (ScanLock) { CurrentScan.Phase = "Writing mw5_catalog.json..."; }
+            lock (ScanLock)
+            {
+                CurrentScan.Phase = "Writing mw5_catalog.json...";
+                CurrentScan.CurrentPak = "";
+                CurrentScan.Percent = 98.0;
+            }
 
             var sortedEntries = catalog.Values
                 .OrderBy(e => e.Category, StringComparer.OrdinalIgnoreCase)
@@ -4153,7 +5156,10 @@ internal static class Program
                 CurrentScan.Done = true;
                 CurrentScan.Phase = "Complete";
                 CurrentScan.CurrentSource = "";
+                CurrentScan.CurrentPak = "";
                 CurrentScan.CompletedSources = jobsToScan.Count;
+                CurrentScan.ScannedPaks = CurrentScan.TotalPaks;
+                CurrentScan.Percent = 100.0;
                 CurrentScan.ItemsFound = sortedEntries.Count;
                 CurrentScan.WarningCount = warnings.Count;
                 CurrentScan.CountsByCategory = countsByCategory;
@@ -4312,7 +5318,7 @@ internal static class Program
             catch { }
         }
 
-        return new { appVersion = "Bay9 v1.2.0 (MW5 Mod Scanner + Native Save Editor)", hasCachedCatalog = hasCached, cachedCount, cachedAt, platforms };
+        return new { appVersion = "Bay9 v1.3.0 (MW5 Mod Scanner + Native Save Editor)", hasCachedCatalog = hasCached, cachedCount, cachedAt, platforms };
     }
 
     [System.Runtime.InteropServices.DllImport("user32.dll")]
@@ -4456,10 +5462,46 @@ internal static class Program
         return (Directory.Exists(sub) && (Directory.Exists(Path.Combine(sub, "Mods")) || Directory.Exists(Path.Combine(sub, "Content")))) ? sub : path;
     }
 
-    private static void ScanDirectory(string directory, string sourceMod, Dictionary<string, CatalogEntry> catalog, Dictionary<string, List<string>> rawKeysById, List<string> warnings)
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<Type, System.Reflection.PropertyInfo?> _vfsPropByType = new();
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<Type, System.Reflection.PropertyInfo?> _vfsNamePropByType = new();
+
+    private static string ResolvePakNameForGameFile(object? gameFile, string fallbackPak)
+    {
+        // Issue/bug is: caching a single PropertyInfo across heterogeneous GameFile/Vfs subtypes can throw TargetException when loose files mix with .pak VfsEntry objects.
+        // Solution is: cache Vfs and Name PropertyInfo per runtime Type in ConcurrentDictionary for zero-exception lookup.
+        if (gameFile == null) return fallbackPak;
+        try
+        {
+            var gfType = gameFile.GetType();
+            var vfsProp = _vfsPropByType.GetOrAdd(gfType, static t => t.GetProperty("Vfs"));
+            var vfs = vfsProp?.GetValue(gameFile);
+            if (vfs != null)
+            {
+                var vfsType = vfs.GetType();
+                var nameProp = _vfsNamePropByType.GetOrAdd(vfsType, static t => t.GetProperty("Name"));
+                if (nameProp?.GetValue(vfs) is string rawName && !string.IsNullOrWhiteSpace(rawName))
+                {
+                    return Path.GetFileName(rawName);
+                }
+            }
+        }
+        catch { }
+        return fallbackPak;
+    }
+
+    private static void ScanDirectory(string directory, string sourceMod, Dictionary<string, CatalogEntry> catalog, Dictionary<string, List<string>> rawKeysById, List<string> warnings, Action<string, int, int, int>? onProgress = null)
     {
         Console.Write($"Scanning [{sourceMod}]... ");
         int addedOrUpdated = 0;
+        string fallbackPak = "";
+        try
+        {
+            fallbackPak = Directory.EnumerateFiles(directory, "*.pak", SearchOption.AllDirectories)
+                .Select(Path.GetFileName)
+                .FirstOrDefault(n => !string.IsNullOrWhiteSpace(n)) ?? "";
+        }
+        catch { }
+
         try
         {
             using var provider = new DefaultFileProvider(directory, SearchOption.AllDirectories, false, new VersionContainer(EGame.GAME_UE4_26));
@@ -4468,8 +5510,20 @@ internal static class Program
             try { provider.LoadLocalization(ELanguage.English); } catch { }
 
             var candidatePaths = provider.Files.Keys.Where(k => k.EndsWith(".uasset", StringComparison.OrdinalIgnoreCase)).Where(IsCandidateAssetPath).ToList();
+            int totalCandidates = candidatePaths.Count;
+            onProgress?.Invoke(fallbackPak, 0, totalCandidates, catalog.Count);
+            var progSw = Stopwatch.StartNew();
+            long lastReportMs = 0;
+            int assetIdx = 0;
             foreach (string assetPath in candidatePaths)
             {
+                assetIdx++;
+                if (onProgress != null && (assetIdx == 1 || assetIdx == totalCandidates || assetIdx % 10 == 0 || (progSw.ElapsedMilliseconds - lastReportMs) >= 120))
+                {
+                    lastReportMs = progSw.ElapsedMilliseconds;
+                    string activePak = provider.Files.TryGetValue(assetPath, out var gf) ? ResolvePakNameForGameFile(gf, fallbackPak) : fallbackPak;
+                    onProgress(activePak, assetIdx, totalCandidates, catalog.Count);
+                }
                 try
                 {
                     var pkg = provider.LoadPackage(assetPath);
@@ -4492,6 +5546,11 @@ internal static class Program
                         if (extractedStats.TryGetValue("WeaponSize", out var ws) && ws.Contains("Invalid", StringComparison.OrdinalIgnoreCase)) continue;
                         if (extractedStats.TryGetValue("bMechEquippable", out var me) && me.Equals("False", StringComparison.OrdinalIgnoreCase)) continue;
                         if (category == "CantinaUpgrades" && itemId.StartsWith("MechroleTrait_", StringComparison.OrdinalIgnoreCase)) continue;
+                        if (category == "PilotPortraits")
+                        {
+                            string texPath = ExtractPortraitTexturePath(props);
+                            if (!string.IsNullOrWhiteSpace(texPath)) extractedStats["TexturePath"] = texPath;
+                        }
                         var entry = new CatalogEntry { ItemId = itemId, Category = category, AssetType = exportType, DisplayName = displayName, Description = ExtractFirstText(propertyScopes, DescriptionKeys), SourceMod = sourceMod, AssetPath = assetPath, Stats = extractedStats };
                         string dedupeKey = $"{category}:{itemId}";
                         catalog[dedupeKey] = entry;
@@ -4882,6 +5941,51 @@ internal static class Program
         return false;
     }
 
+    private static string ExtractPortraitTexturePath(JObject? props)
+    {
+        if (props == null) return "";
+        string best = "";
+        int bestScore = -1;
+        void Walk(JToken? tok, string parentKey, int depth)
+        {
+            if (tok == null || depth > 7) return;
+            if (tok is JObject obj)
+            {
+                foreach (var prop in obj.Properties())
+                {
+                    string k = prop.Name;
+                    if ((k.Equals("ObjectPath", StringComparison.OrdinalIgnoreCase) || k.Equals("AssetPathName", StringComparison.OrdinalIgnoreCase))
+                        && prop.Value.Type == JTokenType.String)
+                    {
+                        string raw = (prop.Value.Value<string>() ?? "").Trim();
+                        if (raw.StartsWith("/", StringComparison.Ordinal) && raw.Length > 2 && !raw.StartsWith("/Script/", StringComparison.OrdinalIgnoreCase))
+                        {
+                            int dot = raw.IndexOf('.');
+                            string clean = dot > 0 ? raw[..dot] : raw;
+                            if (!clean.EndsWith(".uasset", StringComparison.OrdinalIgnoreCase)) clean += ".uasset";
+                            int score = 1;
+                            string pk = parentKey.ToLowerInvariant();
+                            if (pk.Contains("large") || pk.Contains("portrait") || pk.Contains("main")) score += 4;
+                            if (pk.Contains("texture") || pk.Contains("image") || pk.Contains("icon")) score += 2;
+                            if (clean.Contains("portrait", StringComparison.OrdinalIgnoreCase)) score += 2;
+                            if (score > bestScore) { bestScore = score; best = clean; }
+                        }
+                    }
+                    else
+                    {
+                        Walk(prop.Value, k, depth + 1);
+                    }
+                }
+            }
+            else if (tok is JArray arr)
+            {
+                foreach (var item in arr) Walk(item, parentKey, depth + 1);
+            }
+        }
+        Walk(props, "", 0);
+        return best;
+    }
+
     private static string? ClassifyCategory(string exportType, string assetPath)
     {
         string t = exportType.ToLowerInvariant(), p = assetPath.ToLowerInvariant();
@@ -4889,6 +5993,12 @@ internal static class Program
         if (t.Contains("ammo", StringComparison.Ordinal) || p.Contains("ammoequipment", StringComparison.Ordinal)) return "Ammo";
         if (t.Contains("weapon", StringComparison.Ordinal)) return "Weapons";
         if (t.Contains("mechtraitdataasset", StringComparison.Ordinal)) return "CantinaUpgrades";
+        // Issue/bug is: MWPilotTraitDataAsset entries were skipped by ClassifyCategory, leaving the Pilot Traits selector without mod-scanned traits.
+        // Solution is: index MWPilotTraitDataAsset assets under the PilotTraits category so vanilla, DLC7, PilotOverhaul, and Zatara traits populate the selector automatically.
+        if (t.Contains("pilottraitdataasset", StringComparison.Ordinal)) return "PilotTraits";
+        // Issue/bug is: MWPortraitAsset entries from vanilla and portrait pack mods were not indexed during .pak scans.
+        // Solution is: classify MWPortraitAsset data assets under PilotPortraits so the visual Portrait Pack Picker discovers every installed pack automatically.
+        if (t.Contains("portraitasset", StringComparison.Ordinal)) return "PilotPortraits";
         if (t.Contains("mechdataasset", StringComparison.Ordinal) || t.Contains("chassisdataasset", StringComparison.Ordinal) || p.EndsWith("_mda.uasset", StringComparison.Ordinal)) return "Mechs";
         if (t.Contains("equipment", StringComparison.Ordinal) || t.Contains("heatsink", StringComparison.Ordinal) || t.Contains("masc", StringComparison.Ordinal) || t.Contains("jumpjet", StringComparison.Ordinal) || t.Contains("ecm", StringComparison.Ordinal) || t.Contains("bap", StringComparison.Ordinal) || t.Contains("targetingcomputer", StringComparison.Ordinal) || t.Contains("structure", StringComparison.Ordinal) || t.Contains("armor", StringComparison.Ordinal) || t.Contains("engine", StringComparison.Ordinal) || t.Contains("gyro", StringComparison.Ordinal)) return "Equipment";
         return null;
@@ -5477,7 +6587,7 @@ internal static class EngineIniService
         double sharpen = Math.Clamp(opt.Sharpen, 0.0, 3.0);
 
         var sb = new StringBuilder();
-        sb.AppendLine("; Bay9 v1.2.0 Hardware-Tuned UE4.26 Engine.ini for MechWarrior 5: Mercenaries");
+        sb.AppendLine("; Bay9 v1.3.0 Hardware-Tuned UE4.26 Engine.ini for MechWarrior 5: Mercenaries");
         sb.AppendLine($"; Detected Hardware: {hw.CpuName} ({hw.PhysicalCores}C/{hw.LogicalCores}T) | {hw.GpuName} ({hw.GpuVramMb} MB VRAM) | {hw.SystemRamMb} MB RAM");
         sb.AppendLine();
         sb.AppendLine("[/Script/Engine.Engine]");
@@ -5629,6 +6739,7 @@ internal sealed class OverlaySettingsDto
     public int WarningDays { get; set; } = 365;
     public int TravelBufferDays { get; set; } = 60;
     public bool PreviewWhenMw5Closed { get; set; } = false;
+    public List<string> OwnedDlcs { get; set; } = new() { "dlc1", "dlc2", "dlc3", "dlc4", "dlc5", "dlc6", "dlc7", "dlc8", "dlc9" };
 }
 
 internal sealed class OverlaySnapshotDto
@@ -5958,6 +7069,16 @@ internal static class LiveOverlayService
             _settings.WarningDays = Math.Clamp(incoming.WarningDays, 30, 730);
             _settings.TravelBufferDays = Math.Clamp(incoming.TravelBufferDays, 15, 180);
             _settings.PreviewWhenMw5Closed = incoming.PreviewWhenMw5Closed;
+            // Issue/bug is: unowned DLC pathways cluttered live overlay alerts and Tactical Navigator lookahead.
+            // Solution is: store normalized OwnedDlcs (dlc1 through dlc9) in OverlaySettingsDto and filter overlay caches against them.
+            if (incoming.OwnedDlcs != null)
+            {
+                _settings.OwnedDlcs = incoming.OwnedDlcs
+                    .Where(x => !string.IsNullOrWhiteSpace(x))
+                    .Select(x => x.Trim().ToLowerInvariant())
+                    .Distinct()
+                    .ToList();
+            }
             if (_settings.Enabled && _mode == OverlayDisplayMode.Hidden)
             {
                 _mode = OverlayDisplayMode.CompactStrip;
@@ -6068,6 +7189,7 @@ internal static class LiveOverlayService
         foreach (var d in cp.DlcPathways)
         {
             if (d == null) continue;
+            if (!IsDlcOwnedLocked(d.Id)) continue;
             if (d.Status.Equals("Completed", StringComparison.OrdinalIgnoreCase)) continue;
             if (d.Status.Equals("Missed", StringComparison.OrdinalIgnoreCase)) continue;
             bool isTimed = d.HasExpiry || d.DaysToTrigger.HasValue || d.DaysToDeadline.HasValue;
@@ -6182,6 +7304,14 @@ internal static class LiveOverlayService
 
     // Issue/bug is: overlay lacked unified 5-part tactical navigation (current system, active destination, story mission counter, nearby side quests, and two-line lookahead).
     // Solution is: compute and cache OverlayNavigatorDto on every save sync from HistoryEvents, ActiveObjectives, TrackedObjective, and DlcPathways.
+    private static bool IsDlcOwnedLocked(string? dlcId)
+    {
+        if (string.IsNullOrWhiteSpace(dlcId)) return true;
+        if (dlcId.Equals("base", StringComparison.OrdinalIgnoreCase)) return true;
+        if (_settings.OwnedDlcs == null) return true;
+        return _settings.OwnedDlcs.Any(x => x.Equals(dlcId, StringComparison.OrdinalIgnoreCase));
+    }
+
     private static void RebuildNavigatorCacheLocked(SaveCampaignProgressDto cp, int rawRep, bool hasRep)
     {
         int repLevel = hasRep ? RepXpToLevel(rawRep) : 1;
@@ -6202,14 +7332,15 @@ internal static class LiveOverlayService
             nav.CurrentLocation = "Unknown System (Save)";
         }
 
-        // 1. Choose active primary arc: Active/Available timed DLC in window -> Active Base Campaign -> next active/available DLC
-        DlcPathwayDto? activeArc = cp.DlcPathways.FirstOrDefault(d =>
+        // 1. Choose active primary arc from owned DLCs and Base Campaign
+        var ownedPathways = cp.DlcPathways.Where(d => d != null && IsDlcOwnedLocked(d.Id)).ToList();
+        DlcPathwayDto? activeArc = ownedPathways.FirstOrDefault(d =>
             d.HasExpiry && (d.Status.Equals("Active", StringComparison.OrdinalIgnoreCase) || d.Status.Equals("Available", StringComparison.OrdinalIgnoreCase)));
-        activeArc ??= cp.DlcPathways.FirstOrDefault(d =>
+        activeArc ??= ownedPathways.FirstOrDefault(d =>
             d.Id.Equals("base", StringComparison.OrdinalIgnoreCase) && !d.Status.Equals("Completed", StringComparison.OrdinalIgnoreCase));
-        activeArc ??= cp.DlcPathways.FirstOrDefault(d =>
+        activeArc ??= ownedPathways.FirstOrDefault(d =>
             d.Status.Equals("Active", StringComparison.OrdinalIgnoreCase) || d.Status.Equals("Available", StringComparison.OrdinalIgnoreCase));
-        activeArc ??= cp.DlcPathways.FirstOrDefault();
+        activeArc ??= ownedPathways.FirstOrDefault();
 
         string arcId = activeArc?.Id ?? "base";
         nav.ActiveArcId = arcId;
@@ -7160,4 +8291,2247 @@ internal sealed class Bay9OverlayForm : System.Windows.Forms.Form
         "info" => _infoBrush,
         _ => _okBrush
     };
+}
+
+// =========================================================================
+// Bay9 v1.3.0 Phase 2: Per-Asset Mod Conflict Inspector, modlist.json
+// Hygiene Engine, Installed DLC 1-9 Detector, and Passive Perf Monitor
+// =========================================================================
+
+internal sealed class ModConflictScanRequest
+{
+    public string GameDir { get; set; } = "";
+    public string ModsDir { get; set; } = "";
+    public string ExtraModsDir { get; set; } = "";
+}
+
+internal sealed class ModlistEditItem
+{
+    public string ModKey { get; set; } = "";
+    public bool Enabled { get; set; }
+    public int LoadOrder { get; set; }
+}
+
+internal sealed class ModlistApplyRequest
+{
+    public string ModsDir { get; set; } = "";
+    public string ExtraModsDir { get; set; } = "";
+    public string Action { get; set; } = "update_mods"; // prune_ghosts, materialize_defaults, update_mods
+    public List<ModlistEditItem> Edits { get; set; } = new();
+}
+
+internal sealed class ModConflictPairDto
+{
+    public string OtherModKey { get; set; } = "";
+    public string OtherDisplayName { get; set; } = "";
+    public int OtherEffectiveOrder { get; set; }
+    public int AssetCount { get; set; }
+    public List<string> Assets { get; set; } = new();
+    public string RiskLevel { get; set; } = "ok"; // high, warn, ok
+    public string Note { get; set; } = "";
+}
+
+internal sealed class ModConflictEntryDto
+{
+    public string ModKey { get; set; } = "";
+    public string DisplayName { get; set; } = "";
+    public string Author { get; set; } = "";
+    public string Version { get; set; } = "";
+    public bool Enabled { get; set; }
+    public bool ExistsOnDisk { get; set; }
+    public bool RegisteredInModlist { get; set; }
+    public int ModlistOrder { get; set; }
+    public int AuthorDefaultOrder { get; set; }
+    public int EffectiveOrder { get; set; }
+    public bool ImplicitZeroDrift { get; set; }
+    public int PakCount { get; set; }
+    public int AssetCount { get; set; }
+    public bool IsFullyShadowed { get; set; }
+    public string RiskLevel { get; set; } = "ok"; // high, warn, ok
+    public List<ModConflictPairDto> OverriddenBy { get; set; } = new();
+    public List<ModConflictPairDto> Overriding { get; set; } = new();
+    public string ScanError { get; set; } = "";
+}
+
+internal sealed class ModHygieneDto
+{
+    public int TotalEntries { get; set; }
+    public int EnabledCount { get; set; }
+    public int DisabledCount { get; set; }
+    public int ConflictModCount { get; set; }
+    public int TotalAssetCollisions { get; set; }
+    public List<string> GhostEntries { get; set; } = new();
+    public List<string> UnregisteredFolders { get; set; } = new();
+    public List<string> ImplicitZeroMods { get; set; } = new();
+    public List<string> ShadowedMods { get; set; } = new();
+    public bool ModOptionsBelowYaml { get; set; }
+    public int ModOptionsOrder { get; set; }
+    public int YamlOrder { get; set; }
+    public bool HasBackup { get; set; }
+    public bool Mw5Running { get; set; }
+    public List<string> Findings { get; set; } = new();
+}
+
+internal static class ModConflictService
+{
+    private const string ZeroAesKey = "0x0000000000000000000000000000000000000000000000000000000000000000";
+    // Issue/bug is: concurrent /api/mods/conflicts/scan and /api/mods/modlist/apply calls could race on modlist.json or .pak handles.
+    // Solution is: serialize all ModConflictService file operations under a dedicated ModOpsLock.
+    private static readonly object ModOpsLock = new();
+
+    private static bool IsSafeModKey(string? key)
+    {
+        if (string.IsNullOrWhiteSpace(key)) return false;
+        if (key.Contains("..", StringComparison.Ordinal)) return false;
+        if (key.IndexOfAny(new[] { '/', '\\', ':' }) >= 0) return false;
+        return true;
+    }
+
+    private static string? ResolveContainedChildDir(string rootDir, string childKey)
+    {
+        if (!IsSafeModKey(childKey) || string.IsNullOrWhiteSpace(rootDir) || !Directory.Exists(rootDir)) return null;
+        string fullRoot = Path.GetFullPath(rootDir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
+        string candidate = Path.GetFullPath(Path.Combine(fullRoot, childKey));
+        if (!candidate.StartsWith(fullRoot, StringComparison.OrdinalIgnoreCase)) return null;
+        return Directory.Exists(candidate) ? candidate : null;
+    }
+
+    private static readonly string[] CriticalBlueprintTokens =
+    {
+        "TravelPlanner.uasset",
+        "MechManagementScreen.uasset",
+        "MWGameInstance",
+        "MWPlayerController",
+        "HUD_CrossHair.uasset",
+        "BattleGridWidget.uasset"
+    };
+
+    private static string ResolveModsDir(string? requested)
+    {
+        if (!string.IsNullOrWhiteSpace(requested) && Directory.Exists(requested))
+            return Path.GetFullPath(requested.Trim());
+
+        string[] candidates =
+        {
+            @"C:\Program Files (x86)\Steam\steamapps\common\MechWarrior 5 Mercenaries\MW5Mercs\Mods",
+            @"C:\Program Files\Epic Games\MW5Mercs\MW5Mercs\Mods",
+            @"D:\SteamLibrary\steamapps\common\MechWarrior 5 Mercenaries\MW5Mercs\Mods",
+            @"E:\SteamLibrary\steamapps\common\MechWarrior 5 Mercenaries\MW5Mercs\Mods"
+        };
+        foreach (string c in candidates)
+        {
+            if (Directory.Exists(c)) return c;
+        }
+        return requested?.Trim() ?? "";
+    }
+
+    private static string ResolveModlistPath(string modsDir)
+    {
+        string fullMods = Path.GetFullPath(modsDir);
+        string candidate = Path.GetFullPath(Path.Combine(fullMods, "modlist.json"));
+        // Issue/bug is: untrusted modsDir inputs could traverse outside the Mods folder when writing modlist.json.
+        // Solution is: verify canonical path containment with Path.GetFullPath before any read or write.
+        if (!candidate.StartsWith(fullMods, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException("Resolved modlist.json path escaped Mods directory.");
+        return candidate;
+    }
+
+    // Issue/bug is: stripping everything before /Content/ collapsed plugin-private /Plugins/<Mod>/Content/ paths into /Game/ and caused false-positive conflicts.
+    // Solution is: map /Plugins/<PluginName>/Content/ to /<PluginName>/ and only map MW5Mercs/Content/ (or root Content/) to /Game/.
+    private static string NormalizeAssetPath(string rawPath)
+    {
+        string norm = rawPath.Replace('\\', '/').TrimStart('/');
+        int plugIdx = norm.IndexOf("Plugins/", StringComparison.OrdinalIgnoreCase);
+        if (plugIdx >= 0)
+        {
+            string afterPlug = norm.Substring(plugIdx + "Plugins/".Length);
+            int cIdx = afterPlug.IndexOf("/Content/", StringComparison.OrdinalIgnoreCase);
+            if (cIdx > 0)
+            {
+                string pluginName = afterPlug.Substring(0, cIdx).Trim('/');
+                string rel = afterPlug.Substring(cIdx + "/Content/".Length).TrimStart('/');
+                return "/" + pluginName + "/" + rel;
+            }
+        }
+        int mwContentIdx = norm.IndexOf("MW5Mercs/Content/", StringComparison.OrdinalIgnoreCase);
+        if (mwContentIdx >= 0)
+        {
+            return "/Game/" + norm.Substring(mwContentIdx + "MW5Mercs/Content/".Length).TrimStart('/');
+        }
+        if (norm.StartsWith("Content/", StringComparison.OrdinalIgnoreCase))
+        {
+            return "/Game/" + norm.Substring("Content/".Length).TrimStart('/');
+        }
+        return "/" + norm;
+    }
+
+    // Issue/bug is: reading .pak files via full package deserialization is slow for load-order conflict inspection.
+    // Solution is: open DefaultFileProvider per enabled mod folder and read only the .uasset index keys without calling LoadPackage.
+    public static object Scan(ModConflictScanRequest req)
+    {
+        lock (ModOpsLock)
+        {
+            return ScanCoreLocked(req);
+        }
+    }
+
+    private static object ScanCoreLocked(ModConflictScanRequest req)
+    {
+        string modsDir = ResolveModsDir(req.ModsDir);
+        if (string.IsNullOrWhiteSpace(modsDir) || !Directory.Exists(modsDir))
+        {
+            return new { ok = false, error = "MW5 Mods directory not found. Set your Mods folder in Step 1 first.", modsDir };
+        }
+
+        string modlistPath = ResolveModlistPath(modsDir);
+        string backupPath = modlistPath + ".bay9_backup";
+        bool hasModlist = File.Exists(modlistPath);
+        JObject modlistJson = new();
+        JObject modStatus = new();
+        if (hasModlist)
+        {
+            try
+            {
+                modlistJson = JObject.Parse(File.ReadAllText(modlistPath, Encoding.UTF8));
+                modStatus = modlistJson["modStatus"] as JObject ?? new JObject();
+            }
+            catch (Exception ex)
+            {
+                return new { ok = false, error = "Failed to parse modlist.json: " + ex.Message, modsDir, modlistPath };
+            }
+        }
+
+        // Issue/bug is: CollectFolders and the main loop previously walked *.pak files twice per mod folder.
+        // Solution is: cache each mod folder path and its .pak count in a single pass during CollectFolders.
+        var diskFolders = new Dictionary<string, (string Path, int PakCount)>(StringComparer.OrdinalIgnoreCase);
+        void CollectFolders(string? rootDir)
+        {
+            if (string.IsNullOrWhiteSpace(rootDir) || !Directory.Exists(rootDir)) return;
+            foreach (string sub in Directory.GetDirectories(rootDir))
+            {
+                string folderName = Path.GetFileName(sub);
+                if (string.IsNullOrWhiteSpace(folderName) || folderName.StartsWith(".")) continue;
+                int paks = 0;
+                try { paks = Directory.EnumerateFiles(sub, "*.pak", SearchOption.AllDirectories).Count(); } catch { }
+                bool looksLikeMod = paks > 0 || File.Exists(Path.Combine(sub, "mod.json"));
+                if (looksLikeMod && !diskFolders.ContainsKey(folderName))
+                {
+                    diskFolders[folderName] = (sub, paks);
+                }
+            }
+        }
+        CollectFolders(modsDir);
+        CollectFolders(req.ExtraModsDir);
+
+        var allKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var prop in modStatus.Properties()) allKeys.Add(prop.Name);
+        foreach (var key in diskFolders.Keys) allKeys.Add(key);
+
+        var entries = new Dictionary<string, ModConflictEntryDto>(StringComparer.OrdinalIgnoreCase);
+        var modAssets = new Dictionary<string, HashSet<string>>(StringComparer.OrdinalIgnoreCase);
+        var assetToMods = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (string key in allKeys)
+        {
+            bool inModlist = modStatus.TryGetValue(key, StringComparison.OrdinalIgnoreCase, out JToken? tok) && tok is JObject;
+            var obj = inModlist ? (JObject)tok! : null;
+            bool enabled = obj?["bEnabled"]?.Value<bool>() ?? false;
+            int modlistOrder = obj?["defaultLoadOrder"]?.Value<int>() ?? 0;
+
+            bool onDisk = diskFolders.TryGetValue(key, out var diskInfo);
+            string? folderPath = onDisk ? diskInfo.Path : null;
+            string displayName = key;
+            string author = "";
+            string version = "";
+            int authorOrder = 0;
+            int pakCount = onDisk ? diskInfo.PakCount : 0;
+            string scanError = "";
+
+            if (onDisk && folderPath != null)
+            {
+                string modJsonPath = Path.Combine(folderPath, "mod.json");
+                if (File.Exists(modJsonPath))
+                {
+                    try
+                    {
+                        var mj = JObject.Parse(File.ReadAllText(modJsonPath, Encoding.UTF8));
+                        string? dn = mj["displayName"]?.Value<string>();
+                        if (!string.IsNullOrWhiteSpace(dn)) displayName = dn.Trim();
+                        author = mj["author"]?.Value<string>()?.Trim() ?? "";
+                        version = mj["version"]?.Value<string>()?.Trim() ?? "";
+                        authorOrder = mj["defaultLoadOrder"]?.Value<int>() ?? 0;
+                    }
+                    catch (Exception ex)
+                    {
+                        scanError = "mod.json parse error: " + ex.Message;
+                    }
+                }
+            }
+
+            int effectiveOrder = modlistOrder > 0 ? modlistOrder : authorOrder;
+            bool implicitZero = enabled && inModlist && modlistOrder == 0 && authorOrder > 0;
+
+            var dto = new ModConflictEntryDto
+            {
+                ModKey = key,
+                DisplayName = displayName,
+                Author = author,
+                Version = version,
+                Enabled = enabled,
+                ExistsOnDisk = onDisk,
+                RegisteredInModlist = inModlist,
+                ModlistOrder = modlistOrder,
+                AuthorDefaultOrder = authorOrder,
+                EffectiveOrder = effectiveOrder,
+                ImplicitZeroDrift = implicitZero,
+                PakCount = pakCount
+            };
+            entries[key] = dto;
+
+            if (enabled && onDisk && folderPath != null && pakCount > 0)
+            {
+                var set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                try
+                {
+                    using var provider = new DefaultFileProvider(folderPath, SearchOption.AllDirectories, false, new VersionContainer(EGame.GAME_UE4_26));
+                    provider.Initialize();
+                    provider.SubmitKey(new FGuid(), new FAesKey(ZeroAesKey));
+                    foreach (string k in provider.Files.Keys)
+                    {
+                        if (!k.EndsWith(".uasset", StringComparison.OrdinalIgnoreCase)) continue;
+                        string norm = NormalizeAssetPath(k);
+                        if (set.Add(norm))
+                        {
+                            if (!assetToMods.TryGetValue(norm, out var list))
+                            {
+                                list = new List<string>();
+                                assetToMods[norm] = list;
+                            }
+                            list.Add(key);
+                        }
+                    }
+                }
+                catch (Exception ex)
+                {
+                    dto.ScanError = string.IsNullOrWhiteSpace(scanError) ? ("pak index error: " + ex.Message) : scanError;
+                }
+                if (string.IsNullOrWhiteSpace(dto.ScanError) && !string.IsNullOrWhiteSpace(scanError))
+                    dto.ScanError = scanError;
+                dto.AssetCount = set.Count;
+                modAssets[key] = set;
+            }
+        }
+
+        // Build pair-wise collision maps among enabled mods
+        var overriddenByMap = new Dictionary<string, Dictionary<string, List<string>>>(StringComparer.OrdinalIgnoreCase);
+        var overridingMap = new Dictionary<string, Dictionary<string, List<string>>>(StringComparer.OrdinalIgnoreCase);
+        var overriddenAssetsPerMod = new Dictionary<string, HashSet<string>>(StringComparer.OrdinalIgnoreCase);
+        var conflictingAssetsPerMod = new Dictionary<string, HashSet<string>>(StringComparer.OrdinalIgnoreCase);
+        int totalAssetCollisions = 0;
+
+        foreach (var kv in assetToMods)
+        {
+            if (kv.Value.Count < 2) continue;
+            totalAssetCollisions++;
+            var ordered = kv.Value
+                .OrderBy(k => entries[k].EffectiveOrder)
+                .ThenBy(k => k, StringComparer.OrdinalIgnoreCase)
+                .ToList();
+
+            for (int i = 0; i < ordered.Count; i++)
+            {
+                string low = ordered[i];
+                if (!conflictingAssetsPerMod.TryGetValue(low, out var cset))
+                {
+                    cset = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                    conflictingAssetsPerMod[low] = cset;
+                }
+                cset.Add(kv.Key);
+
+                for (int j = i + 1; j < ordered.Count; j++)
+                {
+                    string high = ordered[j];
+                    if (!overriddenByMap.TryGetValue(low, out var byDict))
+                    {
+                        byDict = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
+                        overriddenByMap[low] = byDict;
+                    }
+                    if (!byDict.TryGetValue(high, out var byList))
+                    {
+                        byList = new List<string>();
+                        byDict[high] = byList;
+                    }
+                    byList.Add(kv.Key);
+
+                    if (!overridingMap.TryGetValue(high, out var ovDict))
+                    {
+                        ovDict = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
+                        overridingMap[high] = ovDict;
+                    }
+                    if (!ovDict.TryGetValue(low, out var ovList))
+                    {
+                        ovList = new List<string>();
+                        ovDict[low] = ovList;
+                    }
+                    ovList.Add(kv.Key);
+
+                    if (!overriddenAssetsPerMod.TryGetValue(low, out var oset))
+                    {
+                        oset = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                        overriddenAssetsPerMod[low] = oset;
+                    }
+                    oset.Add(kv.Key);
+                }
+            }
+        }
+
+        string ClassifyPairRisk(string winnerKey, string loserKey, List<string> assets, out string note)
+        {
+            note = "";
+            bool touchesCritical = assets.Any(a => CriticalBlueprintTokens.Any(t => a.Contains(t, StringComparison.OrdinalIgnoreCase)));
+            if (loserKey.Equals("YetAnotherMechlab", StringComparison.OrdinalIgnoreCase) && touchesCritical)
+            {
+                note = "Overrides YetAnotherMechlab on a critical core blueprint.";
+                return "high";
+            }
+            if (loserKey.Equals("vonHUD", StringComparison.OrdinalIgnoreCase) && touchesCritical)
+            {
+                note = "Overrides vonHUD core HUD widget.";
+                return "high";
+            }
+            if (touchesCritical)
+            {
+                note = "Core UI/travel blueprint override.";
+                return "warn";
+            }
+            return "ok";
+        }
+
+        var hygiene = new ModHygieneDto
+        {
+            TotalEntries = entries.Count,
+            HasBackup = File.Exists(backupPath),
+            Mw5Running = Mw5SaveService.IsMw5Running()
+        };
+
+        foreach (var dto in entries.Values)
+        {
+            if (dto.Enabled) hygiene.EnabledCount++; else hygiene.DisabledCount++;
+            if (dto.RegisteredInModlist && !dto.ExistsOnDisk) hygiene.GhostEntries.Add(dto.ModKey);
+            if (!dto.RegisteredInModlist && dto.ExistsOnDisk) hygiene.UnregisteredFolders.Add(dto.ModKey);
+            if (dto.ImplicitZeroDrift) hygiene.ImplicitZeroMods.Add(dto.ModKey);
+
+            if (overriddenByMap.TryGetValue(dto.ModKey, out var byDict))
+            {
+                foreach (var kv in byDict.OrderByDescending(x => entries[x.Key].EffectiveOrder))
+                {
+                    var winner = entries[kv.Key];
+                    var sortedAssets = kv.Value.OrderBy(a => a, StringComparer.OrdinalIgnoreCase).ToList();
+                    string r = ClassifyPairRisk(winner.ModKey, dto.ModKey, sortedAssets, out string note);
+                    dto.OverriddenBy.Add(new ModConflictPairDto
+                    {
+                        OtherModKey = winner.ModKey,
+                        OtherDisplayName = winner.DisplayName,
+                        OtherEffectiveOrder = winner.EffectiveOrder,
+                        AssetCount = sortedAssets.Count,
+                        Assets = sortedAssets,
+                        RiskLevel = r,
+                        Note = note
+                    });
+                }
+            }
+            if (overridingMap.TryGetValue(dto.ModKey, out var ovDict))
+            {
+                foreach (var kv in ovDict.OrderBy(x => entries[x.Key].EffectiveOrder))
+                {
+                    var loser = entries[kv.Key];
+                    var sortedAssets = kv.Value.OrderBy(a => a, StringComparer.OrdinalIgnoreCase).ToList();
+                    string r = ClassifyPairRisk(dto.ModKey, loser.ModKey, sortedAssets, out string note);
+                    dto.Overriding.Add(new ModConflictPairDto
+                    {
+                        OtherModKey = loser.ModKey,
+                        OtherDisplayName = loser.DisplayName,
+                        OtherEffectiveOrder = loser.EffectiveOrder,
+                        AssetCount = sortedAssets.Count,
+                        Assets = sortedAssets,
+                        RiskLevel = r,
+                        Note = note
+                    });
+                }
+            }
+
+            if (dto.OverriddenBy.Count > 0 || dto.Overriding.Count > 0) hygiene.ConflictModCount++;
+
+            // Issue/bug is: comparing overridden count against conflicting-only count falsely marked large mods like YAW-CE (3 of 1,129 assets overridden) as 100% shadowed.
+            // Solution is: flag IsFullyShadowed only when overridden assets cover 100% of the mod's total .uasset count.
+            if (dto.Enabled && dto.AssetCount > 0 && dto.OverriddenBy.Count > 0 && dto.Overriding.Count == 0
+                && overriddenAssetsPerMod.TryGetValue(dto.ModKey, out var oset)
+                && oset.Count >= dto.AssetCount)
+            {
+                dto.IsFullyShadowed = true;
+                hygiene.ShadowedMods.Add(dto.ModKey);
+            }
+
+            if (dto.Overriding.Any(p => p.RiskLevel == "high") || dto.OverriddenBy.Any(p => p.RiskLevel == "high"))
+                dto.RiskLevel = "high";
+            else if (dto.IsFullyShadowed || dto.Overriding.Any(p => p.RiskLevel == "warn") || dto.OverriddenBy.Any(p => p.RiskLevel == "warn"))
+                dto.RiskLevel = "warn";
+            else
+                dto.RiskLevel = "ok";
+        }
+
+        hygiene.TotalAssetCollisions = totalAssetCollisions;
+        if (entries.TryGetValue("ModOptions", out var mo) && mo.Enabled
+            && entries.TryGetValue("YetAnotherMechlab", out var ym) && ym.Enabled)
+        {
+            hygiene.ModOptionsOrder = mo.EffectiveOrder;
+            hygiene.YamlOrder = ym.EffectiveOrder;
+            hygiene.ModOptionsBelowYaml = mo.EffectiveOrder < ym.EffectiveOrder;
+        }
+
+        if (hygiene.GhostEntries.Count > 0)
+            hygiene.Findings.Add($"{hygiene.GhostEntries.Count} ghost entry(s) in modlist.json point to deleted mod folders.");
+        if (hygiene.ImplicitZeroMods.Count > 0)
+            hygiene.Findings.Add($"{hygiene.ImplicitZeroMods.Count} enabled mod(s) sit at defaultLoadOrder 0 in modlist.json despite non-zero author defaults.");
+        if (hygiene.ShadowedMods.Count > 0)
+            hygiene.Findings.Add($"{hygiene.ShadowedMods.Count} enabled mod(s) have 100% of their conflicting assets overridden by higher-priority mods.");
+        if (hygiene.ModOptionsBelowYaml)
+            hygiene.Findings.Add($"ModOptions (priority {hygiene.ModOptionsOrder}) loads below YetAnotherMechlab (priority {hygiene.YamlOrder}).");
+        if (hygiene.UnregisteredFolders.Count > 0)
+            hygiene.Findings.Add($"{hygiene.UnregisteredFolders.Count} mod folder(s) on disk are not listed in modlist.json.");
+        if (hygiene.Findings.Count == 0)
+            hygiene.Findings.Add("modlist.json hygiene is clean: zero ghost entries, zero implicit-zero drift, and valid framework ordering.");
+
+        var sortedMods = entries.Values
+            .OrderByDescending(m => m.Enabled)
+            .ThenBy(m => m.EffectiveOrder)
+            .ThenBy(m => m.DisplayName, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+        return new
+        {
+            ok = true,
+            modsDir,
+            modlistPath,
+            hygiene,
+            mods = sortedMods
+        };
+    }
+
+    public static object ApplyModlistAction(ModlistApplyRequest req)
+    {
+        lock (ModOpsLock)
+        {
+            return ApplyModlistActionCoreLocked(req);
+        }
+    }
+
+    private static object ApplyModlistActionCoreLocked(ModlistApplyRequest req)
+    {
+        if (Mw5SaveService.IsMw5Running())
+        {
+            return new { ok = false, error = "MechWarrior 5 is currently running. Close MW5 before editing modlist.json." };
+        }
+        string modsDir = ResolveModsDir(req.ModsDir);
+        if (string.IsNullOrWhiteSpace(modsDir) || !Directory.Exists(modsDir))
+        {
+            return new { ok = false, error = "MW5 Mods directory not found." };
+        }
+        string modlistPath = ResolveModlistPath(modsDir);
+        if (!File.Exists(modlistPath))
+        {
+            return new { ok = false, error = "modlist.json not found in " + modsDir };
+        }
+
+        string backupPath = modlistPath + ".bay9_backup";
+        bool backupCreated = false;
+        if (!File.Exists(backupPath))
+        {
+            File.Copy(modlistPath, backupPath, overwrite: false);
+            backupCreated = true;
+        }
+
+        var root = JObject.Parse(File.ReadAllText(modlistPath, Encoding.UTF8));
+        var modStatus = root["modStatus"] as JObject ?? new JObject();
+        root["modStatus"] = modStatus;
+        int changed = 0;
+
+        // Issue/bug is: Prune Ghosts and Materialize Defaults only checked ModsDir and could misclassify Steam Workshop mods in ExtraModsDir as ghosts.
+        // Solution is: check both ModsDir and ExtraModsDir when verifying folder existence and reading mod.json defaults.
+        string? FindModFolder(string modKey)
+        {
+            return ResolveContainedChildDir(modsDir, modKey)
+                ?? ResolveContainedChildDir(req.ExtraModsDir, modKey);
+        }
+
+        if (req.Action.Equals("prune_ghosts", StringComparison.OrdinalIgnoreCase))
+        {
+            var toRemove = new List<string>();
+            foreach (var prop in modStatus.Properties())
+            {
+                if (FindModFolder(prop.Name) == null)
+                    toRemove.Add(prop.Name);
+            }
+            foreach (string k in toRemove)
+            {
+                modStatus.Remove(k);
+                changed++;
+            }
+        }
+        else if (req.Action.Equals("materialize_defaults", StringComparison.OrdinalIgnoreCase))
+        {
+            foreach (var prop in modStatus.Properties())
+            {
+                if (prop.Value is not JObject obj) continue;
+                int curOrder = obj["defaultLoadOrder"]?.Value<int>() ?? 0;
+                if (curOrder != 0) continue;
+                string? folder = FindModFolder(prop.Name);
+                if (folder == null) continue;
+                string mjPath = Path.Combine(folder, "mod.json");
+                if (!File.Exists(mjPath)) continue;
+                try
+                {
+                    var mj = JObject.Parse(File.ReadAllText(mjPath, Encoding.UTF8));
+                    int authorOrder = mj["defaultLoadOrder"]?.Value<int>() ?? 0;
+                    if (authorOrder > 0)
+                    {
+                        obj["defaultLoadOrder"] = authorOrder;
+                        changed++;
+                    }
+                }
+                catch { }
+            }
+        }
+        else if (req.Action.Equals("update_mods", StringComparison.OrdinalIgnoreCase) && req.Edits != null)
+        {
+            foreach (var edit in req.Edits)
+            {
+                if (!IsSafeModKey(edit.ModKey)) continue;
+                if (modStatus.TryGetValue(edit.ModKey, StringComparison.OrdinalIgnoreCase, out JToken? tok) && tok is JObject obj)
+                {
+                    obj["bEnabled"] = edit.Enabled;
+                    obj["defaultLoadOrder"] = Math.Clamp(edit.LoadOrder, 0, 9999);
+                    changed++;
+                }
+                else
+                {
+                    modStatus[edit.ModKey] = new JObject
+                    {
+                        ["bEnabled"] = edit.Enabled,
+                        ["defaultLoadOrder"] = Math.Clamp(edit.LoadOrder, 0, 9999)
+                    };
+                    changed++;
+                }
+            }
+        }
+
+        // Issue/bug is: if File.Move threw during an atomic modlist.json write, an orphaned .bay9_tmp file could remain in ModsDir.
+        // Solution is: wrap the temp write and atomic move in a try/finally block that always deletes any leftover .bay9_tmp file.
+        string tmpPath = modlistPath + ".bay9_tmp";
+        try
+        {
+            File.WriteAllText(tmpPath, root.ToString(Formatting.Indented) + Environment.NewLine, new UTF8Encoding(false));
+            File.Move(tmpPath, modlistPath, overwrite: true);
+        }
+        finally
+        {
+            try { if (File.Exists(tmpPath)) File.Delete(tmpPath); } catch { }
+        }
+
+        return new
+        {
+            ok = true,
+            action = req.Action,
+            changed,
+            backupCreated,
+            backupPath
+        };
+    }
+
+    public static object RestoreBackup(ModConflictScanRequest req)
+    {
+        lock (ModOpsLock)
+        {
+            return RestoreBackupCoreLocked(req);
+        }
+    }
+
+    private static object RestoreBackupCoreLocked(ModConflictScanRequest req)
+    {
+        if (Mw5SaveService.IsMw5Running())
+        {
+            return new { ok = false, error = "Close MechWarrior 5 before restoring modlist.json." };
+        }
+        string modsDir = ResolveModsDir(req.ModsDir);
+        if (string.IsNullOrWhiteSpace(modsDir) || !Directory.Exists(modsDir))
+        {
+            return new { ok = false, error = "MW5 Mods directory not found." };
+        }
+        string modlistPath = ResolveModlistPath(modsDir);
+        string backupPath = modlistPath + ".bay9_backup";
+        if (!File.Exists(backupPath))
+        {
+            return new { ok = false, error = "No modlist.json.bay9_backup found." };
+        }
+        File.Copy(backupPath, modlistPath, overwrite: true);
+        return new { ok = true, restoredPath = modlistPath };
+    }
+
+    public static object DetectInstalledDlcs(string? gameDir)
+    {
+        var detected = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        string dir = gameDir?.Trim() ?? "";
+        if (string.IsNullOrWhiteSpace(dir) || !Directory.Exists(dir))
+        {
+            string[] candidates =
+            {
+                @"C:\Program Files (x86)\Steam\steamapps\common\MechWarrior 5 Mercenaries",
+                @"C:\Program Files\Epic Games\MW5Mercs",
+                @"D:\SteamLibrary\steamapps\common\MechWarrior 5 Mercenaries",
+                @"E:\SteamLibrary\steamapps\common\MechWarrior 5 Mercenaries"
+            };
+            dir = candidates.FirstOrDefault(Directory.Exists) ?? "";
+        }
+
+        if (!string.IsNullOrWhiteSpace(dir) && Directory.Exists(dir))
+        {
+            try
+            {
+                var dlcRegex = new Regex(@"(?:^|[\\/_\-])DLC([1-9])(?:$|[\\/_\-\.])", RegexOptions.IgnoreCase);
+                string paksDir = Path.Combine(dir, "MW5Mercs", "Content", "Paks");
+                string searchRoot = Directory.Exists(paksDir) ? paksDir : dir;
+                foreach (string file in Directory.EnumerateFiles(searchRoot, "*DLC*.pak", SearchOption.AllDirectories))
+                {
+                    var m = dlcRegex.Match(Path.GetFileName(file));
+                    if (m.Success) detected.Add("dlc" + m.Groups[1].Value);
+                }
+                string[] subRoots = { Path.Combine(dir, "MW5Mercs", "Plugins"), Path.Combine(dir, "MW5Mercs", "Content") };
+                foreach (string sr in subRoots)
+                {
+                    if (!Directory.Exists(sr)) continue;
+                    foreach (string sub in Directory.EnumerateDirectories(sr))
+                    {
+                        string name = Path.GetFileName(sub);
+                        var m = dlcRegex.Match(name);
+                        if (m.Success) detected.Add("dlc" + m.Groups[1].Value);
+                    }
+                }
+            }
+            catch { }
+        }
+
+        return new
+        {
+            ok = true,
+            gameDir = dir,
+            detectedDlcs = detected.OrderBy(x => x).ToList()
+        };
+    }
+}
+
+internal static class PerfMonitorService
+{
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Auto)]
+    private struct PERF_MEMORYSTATUSEX
+    {
+        public uint dwLength;
+        public uint dwMemoryLoad;
+        public ulong ullTotalPhys;
+        public ulong ullAvailPhys;
+        public ulong ullTotalPageFile;
+        public ulong ullAvailPageFile;
+        public ulong ullTotalVirtual;
+        public ulong ullAvailVirtual;
+        public ulong ullAvailExtendedVirtual;
+    }
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool GlobalMemoryStatusEx(ref PERF_MEMORYSTATUSEX lpBuffer);
+
+    // Issue/bug is: heavily modded UE4.26 MW5 sessions can hit Windows commit-charge ceilings silently before crashing.
+    // Solution is: expose an on-demand, zero-background-overhead memory and MW5 process snapshot via GlobalMemoryStatusEx.
+    public static object GetSnapshot()
+    {
+        long ramTotalMb = 0, ramUsedMb = 0, commitLimitMb = 0, commitUsedMb = 0;
+        int ramPct = 0, commitPct = 0;
+
+        try
+        {
+            var ms = new PERF_MEMORYSTATUSEX { dwLength = (uint)Marshal.SizeOf<PERF_MEMORYSTATUSEX>() };
+            if (GlobalMemoryStatusEx(ref ms))
+            {
+                ramTotalMb = (long)(ms.ullTotalPhys / (1024UL * 1024UL));
+                long ramAvailMb = (long)(ms.ullAvailPhys / (1024UL * 1024UL));
+                ramUsedMb = Math.Max(0, ramTotalMb - ramAvailMb);
+                ramPct = ramTotalMb > 0 ? (int)Math.Round(ramUsedMb * 100.0 / ramTotalMb) : 0;
+
+                commitLimitMb = (long)(ms.ullTotalPageFile / (1024UL * 1024UL));
+                long commitAvailMb = (long)(ms.ullAvailPageFile / (1024UL * 1024UL));
+                commitUsedMb = Math.Max(0, commitLimitMb - commitAvailMb);
+                commitPct = commitLimitMb > 0 ? (int)Math.Round(commitUsedMb * 100.0 / commitLimitMb) : 0;
+            }
+        }
+        catch { }
+
+        bool mw5Running = false;
+        int mw5Pid = 0;
+        long mw5WorkingSetMb = 0;
+        long mw5PrivateMb = 0;
+
+        try
+        {
+            var procs = Process.GetProcessesByName("MechWarrior-Win64-Shipping");
+            try
+            {
+                if (procs.Length > 0)
+                {
+                    Process? primary = null;
+                    long maxWs = -1;
+                    foreach (var cand in procs)
+                    {
+                        try
+                        {
+                            long ws = cand.WorkingSet64;
+                            if (ws > maxWs) { maxWs = ws; primary = cand; }
+                        }
+                        catch { }
+                    }
+                    if (primary != null)
+                    {
+                        mw5Running = true;
+                        mw5Pid = primary.Id;
+                        mw5WorkingSetMb = primary.WorkingSet64 / (1024L * 1024L);
+                        mw5PrivateMb = primary.PrivateMemorySize64 / (1024L * 1024L);
+                    }
+                }
+            }
+            finally
+            {
+                foreach (var p in procs)
+                {
+                    try { p.Dispose(); } catch { }
+                }
+            }
+        }
+        catch { }
+
+        return new
+        {
+            ok = true,
+            ramUsedMb,
+            ramTotalMb,
+            ramPct,
+            commitUsedMb,
+            commitLimitMb,
+            commitPct,
+            mw5Running,
+            mw5Pid,
+            mw5WorkingSetMb,
+            mw5PrivateMb
+        };
+    }
+}
+internal static class PortraitThumbnailService
+{
+    // Issue/bug is: CUE4Parse 1.1.1 stores UTexture2D.PlatformData, FTexturePlatformData.Mips/PixelFormat, FTexture2DMipMap.SizeX/SizeY/BulkData, and FByteBulkData.Data as public fields rather than properties, causing GetProperty() reflection to return null and every portrait thumbnail to fail with 204; additionally, linked MWPortraitAsset textures were only searched in the same mod folder and empty gameDir/modsDir parameters did not fall back to auto-detected MW5 paths.
+    // Solution is: read both properties and fields via GetMemberValue(), resolve linked MWPortraitAsset Texture2D paths across all priority-ordered mod and Base Game directories (including modded /PluginName/ mounts and texture-only portrait packs), fall back to auto-detected MW5/catalog paths when query params are blank, and decode BGRA8/RGBA8/DXT1/DXT3/DXT5/G8 into cached PNGs.
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, byte[]> Cache = new(StringComparer.OrdinalIgnoreCase);
+    private static readonly object RenderLock = new();
+    private const int MaxCacheEntries = 512;
+
+    private static string _indexedRootKey = "";
+    private static List<(string Dir, string PackName, List<string> PortraitKeys)> _dirIndex = new();
+
+    private static bool IsSafeFolderKey(string key) =>
+        !string.IsNullOrWhiteSpace(key)
+        && key != "." && key != ".."
+        && !key.Contains('/') && !key.Contains('\\')
+        && !key.Contains(':')
+        && Path.GetFileName(key) == key;
+
+    private static object? GetMemberValue(object? obj, string name)
+    {
+        if (obj == null) return null;
+        var flags = System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.IgnoreCase;
+        for (var t = obj.GetType(); t != null; t = t.BaseType)
+        {
+            var prop = t.GetProperty(name, flags);
+            if (prop != null && prop.GetIndexParameters().Length == 0)
+            {
+                try { return prop.GetValue(obj); } catch { }
+            }
+            var field = t.GetField(name, flags);
+            if (field != null)
+            {
+                try { return field.GetValue(obj); } catch { }
+            }
+        }
+        return null;
+    }
+
+    public static byte[]? GetOrRenderPng(string id, string sourceMod, string texturePath, string assetPath, string gameDir, string modsDir, string extraModsDir)
+    {
+        if (string.IsNullOrWhiteSpace(id) && string.IsNullOrWhiteSpace(texturePath) && string.IsNullOrWhiteSpace(assetPath))
+            return null;
+
+        string key = $"{id}|{sourceMod}|{texturePath}|{assetPath}";
+        if (Cache.TryGetValue(key, out var cached)) return cached.Length > 0 ? cached : null;
+
+        lock (RenderLock)
+        {
+            if (Cache.TryGetValue(key, out cached)) return cached.Length > 0 ? cached : null;
+
+            byte[]? png = null;
+            try
+            {
+                var (effGame, effMods, effExtra) = ResolveEffectiveRoots(gameDir, modsDir, extraModsDir);
+                EnsureDirectoryIndex(effGame, effMods, effExtra);
+                var targetPaths = BuildCandidateTexturePaths(id, texturePath, assetPath);
+
+                // First check priority-ordered directories whose cached index contains a matching portrait or texture key
+                foreach (var entry in _dirIndex)
+                {
+                    string? matchedKey = FindMatchingKey(entry.PortraitKeys, targetPaths);
+                    if (matchedKey == null) continue;
+                    png = TryDecodeKeyFromDirectory(entry.Dir, matchedKey, targetPaths);
+                    if (png != null && png.Length > 0) break;
+                }
+
+                // Fallback: if sourceMod was not matched in _dirIndex, check it directly once
+                if (png == null && !string.IsNullOrWhiteSpace(sourceMod) && !sourceMod.Equals("Base Game", StringComparison.OrdinalIgnoreCase) && IsSafeFolderKey(sourceMod))
+                {
+                    string normMods = ResolveModsDir(effGame, effMods);
+                    var extraDirs = new List<string>();
+                    if (!string.IsNullOrWhiteSpace(normMods)) extraDirs.Add(Path.Combine(normMods, sourceMod));
+                    if (!string.IsNullOrWhiteSpace(effExtra)) extraDirs.Add(Path.Combine(effExtra.Trim().Trim('"'), sourceMod));
+                    foreach (string d in extraDirs)
+                    {
+                        if (!Directory.Exists(d)) continue;
+                        png = TryDecodeDirectFromDirectory(d, targetPaths);
+                        if (png != null && png.Length > 0) break;
+                    }
+                }
+            }
+            catch
+            {
+                png = null;
+            }
+
+            if (Cache.Count >= MaxCacheEntries) Cache.Clear();
+            // Only cache misses when we actually had indexed pak directories so a later path scan can succeed cleanly
+            if (png != null && png.Length > 0) Cache[key] = png;
+            else if (_dirIndex.Count > 0) Cache[key] = Array.Empty<byte>();
+            return png;
+        }
+    }
+
+    internal static (string GameDir, string ModsDir, string ExtraModsDir) ResolveEffectiveRoots(string gameDir, string modsDir, string extraModsDir)
+    {
+        string g = string.IsNullOrWhiteSpace(gameDir) ? "" : gameDir.Trim().Trim('"');
+        string m = string.IsNullOrWhiteSpace(modsDir) ? "" : modsDir.Trim().Trim('"');
+        string e = string.IsNullOrWhiteSpace(extraModsDir) ? "" : extraModsDir.Trim().Trim('"');
+
+        if (string.IsNullOrWhiteSpace(g) || string.IsNullOrWhiteSpace(m))
+        {
+            // Try saved mw5_catalog.json metadata first
+            try
+            {
+                string catPath = Path.Combine(AppContext.BaseDirectory, "mw5_catalog.json");
+                if (File.Exists(catPath))
+                {
+                    using var sr = new StreamReader(catPath, Encoding.UTF8);
+                    char[] buf = new char[4096];
+                    int read = sr.Read(buf, 0, buf.Length);
+                    string head = new string(buf, 0, read);
+                    if (string.IsNullOrWhiteSpace(g))
+                    {
+                        var mg = System.Text.RegularExpressions.Regex.Match(head, "\"(?:gameDir|mw5Root)\"\\s*:\\s*\"([^\"]+)\"");
+                        if (mg.Success) g = System.Text.RegularExpressions.Regex.Unescape(mg.Groups[1].Value);
+                    }
+                    if (string.IsNullOrWhiteSpace(m))
+                    {
+                        var mm = System.Text.RegularExpressions.Regex.Match(head, "\"modsDir\"\\s*:\\s*\"([^\"]+)\"");
+                        if (mm.Success) m = System.Text.RegularExpressions.Regex.Unescape(mm.Groups[1].Value);
+                    }
+                }
+            }
+            catch { }
+        }
+
+        if (string.IsNullOrWhiteSpace(g))
+        {
+            string[] commonRoots =
+            {
+                @"C:\Program Files (x86)\Steam\steamapps\common\MechWarrior 5 Mercenaries",
+                @"D:\SteamLibrary\steamapps\common\MechWarrior 5 Mercenaries",
+                @"E:\SteamLibrary\steamapps\common\MechWarrior 5 Mercenaries",
+                @"C:\Program Files\Epic Games\MW5Mercs",
+                @"D:\Epic Games\MW5Mercs",
+                @"C:\GOG Games\MechWarrior 5 Mercenaries"
+            };
+            foreach (string cand in commonRoots)
+            {
+                if (Directory.Exists(cand)) { g = cand; break; }
+            }
+        }
+        return (g, m, e);
+    }
+
+    private static string ResolveModsDir(string gameDir, string modsDir)
+    {
+        string normGame = string.IsNullOrWhiteSpace(gameDir) ? "" : gameDir.Trim().Trim('"');
+        string normMods = string.IsNullOrWhiteSpace(modsDir)
+            ? (string.IsNullOrWhiteSpace(normGame) ? "" : Path.Combine(normGame, "MW5Mercs", "Mods"))
+            : modsDir.Trim().Trim('"');
+        if (!Directory.Exists(normMods) && !string.IsNullOrWhiteSpace(normGame))
+        {
+            string alt = Path.Combine(normGame, "Mods");
+            if (Directory.Exists(alt)) normMods = alt;
+        }
+        return normMods;
+    }
+
+    internal static string ResolvePackDisplayName(string dir)
+    {
+        string norm = dir.Replace('/', '\\').TrimEnd('\\');
+        if (norm.EndsWith(@"\Content\Paks", StringComparison.OrdinalIgnoreCase)) return "Base Game";
+        string folderName = Path.GetFileName(norm) ?? "Unknown Pack";
+        try
+        {
+            string modJson = Path.Combine(dir, "mod.json");
+            if (File.Exists(modJson))
+            {
+                var jo = JObject.Parse(File.ReadAllText(modJson, Encoding.UTF8));
+                string dn = (jo["displayName"]?.Value<string>() ?? "").Trim();
+                if (!string.IsNullOrWhiteSpace(dn)) return dn;
+            }
+        }
+        catch { }
+        return folderName;
+    }
+
+    private static bool IsLikelyNonPortraitNoise(string keyPath, string fileName)
+    {
+        string low = keyPath.Replace('\\', '/').ToLowerInvariant();
+        string fn = fileName.ToLowerInvariant();
+        if (fn.StartsWith("bp_") || fn.StartsWith("wbp_") || fn.StartsWith("w_") || fn.StartsWith("dt_")
+            || fn.StartsWith("mi_") || fn.StartsWith("m_") || fn.StartsWith("sm_") || fn.StartsWith("sk_")
+            || fn.StartsWith("sfx_") || fn.StartsWith("vo_") || fn.StartsWith("anim_") || fn.StartsWith("am_"))
+            return true;
+        string[] badSubs =
+        {
+            "/materials/", "/material", "/widgets/", "/audio/", "/sound", "/sfx/", "/meshes/", "/animations/",
+            "/fonts/", "/vfx/", "/fx/", "/particles/", "/blueprints/", "/datatables/", "/curves/",
+            "_mat", "_mi", "_inst", "_mask", "_frame", "_border", "_shadow", "_normal", "_orm", "_rough", "_spec",
+            "background", "cursor", "button", "emblem", "banner", "logo", "decal", "skeleton", "montage", "soundcue"
+        };
+        foreach (string b in badSubs)
+        {
+            if (low.Contains(b, StringComparison.Ordinal)) return true;
+        }
+        return false;
+    }
+
+    public static object ListAvailablePortraits(string gameDir, string modsDir, string extraModsDir, bool forceRefresh = false)
+    {
+        // Issue/bug is: the Pilot Portrait Picker only showed portraits from the save file or a prior Full Scan, hiding installed portrait packs and their full portrait lists.
+        // Solution is: scan the cached priority-ordered .pak portrait index directly via /api/portrait/list, returning every pack that contains portraits and all deduplicated portrait entries per pack.
+        lock (RenderLock)
+        {
+            var (effGame, effMods, effExtra) = ResolveEffectiveRoots(gameDir, modsDir, extraModsDir);
+            if (forceRefresh) { _indexedRootKey = ""; _dirIndex.Clear(); Cache.Clear(); }
+            EnsureDirectoryIndex(effGame, effMods, effExtra);
+
+            var packCounts = new List<object>();
+            var portraits = new List<object>();
+
+            foreach (var entry in _dirIndex)
+            {
+                bool packNameIsPortrait = entry.PackName.Contains("portrait", StringComparison.OrdinalIgnoreCase)
+                    || Path.GetFileName(entry.Dir.TrimEnd('\\', '/')).Contains("portrait", StringComparison.OrdinalIgnoreCase);
+
+                var byId = new Dictionary<string, (string Id, string AssetPath, string TexturePath)>(StringComparer.OrdinalIgnoreCase);
+                foreach (string k in entry.PortraitKeys)
+                {
+                    string fn = Path.GetFileNameWithoutExtension(k);
+                    if (string.IsNullOrWhiteSpace(fn) || fn.Length < 2) continue;
+                    if (IsLikelyNonPortraitNoise(k, fn)) continue;
+
+                    string low = k.Replace('\\', '/').ToLowerInvariant();
+                    bool pathLooksPortrait = packNameIsPortrait
+                        || low.Contains("portrait", StringComparison.Ordinal)
+                        || low.Contains("/pilotportraits", StringComparison.Ordinal)
+                        || low.Contains("/ui/pilots/", StringComparison.Ordinal)
+                        || low.Contains("/avatars/", StringComparison.Ordinal);
+                    if (!pathLooksPortrait) continue;
+
+                    bool isTexName = fn.StartsWith("T_", StringComparison.OrdinalIgnoreCase) && fn.Length > 3;
+                    string canonicalId = isTexName ? fn[2..] : fn;
+                    if (byId.TryGetValue(canonicalId, out var existing))
+                    {
+                        if (isTexName && string.IsNullOrEmpty(existing.TexturePath))
+                            byId[canonicalId] = (existing.Id, existing.AssetPath, k);
+                        else if (!isTexName)
+                            byId[canonicalId] = (fn, k, string.IsNullOrEmpty(existing.TexturePath) ? existing.AssetPath : existing.TexturePath);
+                    }
+                    else
+                    {
+                        byId[canonicalId] = isTexName ? (fn, k, k) : (fn, k, "");
+                    }
+                }
+
+                if (byId.Count == 0) continue;
+                packCounts.Add(new { name = entry.PackName, count = byId.Count });
+                foreach (var item in byId.Values.OrderBy(x => x.Id, StringComparer.OrdinalIgnoreCase))
+                {
+                    portraits.Add(new
+                    {
+                        id = item.Id,
+                        displayName = item.Id,
+                        sourceMod = entry.PackName,
+                        assetPath = item.AssetPath,
+                        texturePath = item.TexturePath
+                    });
+                }
+            }
+
+            return new { packs = packCounts, portraits };
+        }
+    }
+
+    private static void EnsureDirectoryIndex(string gameDir, string modsDir, string extraModsDir)
+    {
+        string rootKey = $"{gameDir.Trim()}|{modsDir.Trim()}|{extraModsDir.Trim()}";
+        if (_indexedRootKey.Equals(rootKey, StringComparison.OrdinalIgnoreCase) && _dirIndex.Count > 0) return;
+
+        Cache.Clear();
+        var dirs = BuildPrioritySearchDirs(gameDir, modsDir, extraModsDir);
+        var built = new List<(string Dir, string PackName, List<string> PortraitKeys)>();
+        foreach (string dir in dirs)
+        {
+            try
+            {
+                if (!Directory.EnumerateFiles(dir, "*.pak", SearchOption.AllDirectories).Any()) continue;
+                string folderName = Path.GetFileName(dir.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)) ?? "";
+                bool isPortraitMod = folderName.Contains("portrait", StringComparison.OrdinalIgnoreCase)
+                    || folderName.Contains("pilot", StringComparison.OrdinalIgnoreCase);
+
+                using var provider = new DefaultFileProvider(dir, SearchOption.AllDirectories, false, new VersionContainer(EGame.GAME_UE4_26));
+                provider.Initialize();
+                provider.SubmitKey(new FGuid(), new FAesKey(new byte[32]));
+                var keys = provider.Files.Keys
+                    .Where(k => k.EndsWith(".uasset", StringComparison.OrdinalIgnoreCase)
+                             && (isPortraitMod
+                              || k.Contains("portrait", StringComparison.OrdinalIgnoreCase)
+                              || k.Contains("/pilots/", StringComparison.OrdinalIgnoreCase)
+                              || k.Contains("/pilot/", StringComparison.OrdinalIgnoreCase)
+                              || k.Contains("/ui/pilot", StringComparison.OrdinalIgnoreCase)
+                              || k.Contains("/avatar", StringComparison.OrdinalIgnoreCase)))
+                    .ToList();
+                if (keys.Count > 0) built.Add((dir, ResolvePackDisplayName(dir), keys));
+            }
+            catch { }
+        }
+        _dirIndex = built;
+        _indexedRootKey = rootKey;
+    }
+
+    internal static List<string> BuildPrioritySearchDirs(string gameDir, string modsDir, string extraModsDir)
+    {
+        var dirs = new List<string>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        void AddDir(string? d)
+        {
+            if (string.IsNullOrWhiteSpace(d)) return;
+            try
+            {
+                string full = Path.GetFullPath(d.Trim().Trim('"'));
+                if (Directory.Exists(full) && seen.Add(full)) dirs.Add(full);
+            }
+            catch { }
+        }
+
+        string normGame = string.IsNullOrWhiteSpace(gameDir) ? "" : gameDir.Trim().Trim('"');
+        string normMods = ResolveModsDir(gameDir, modsDir);
+
+        // 1. Enabled mods from modlist.json in descending load order (highest priority override wins, such as Portraits Redone)
+        if (!string.IsNullOrWhiteSpace(normMods) && Directory.Exists(normMods))
+        {
+            string mlPath = Path.Combine(normMods, "modlist.json");
+            if (File.Exists(mlPath))
+            {
+                try
+                {
+                    var root = JObject.Parse(File.ReadAllText(mlPath, Encoding.UTF8));
+                    if (root["modStatus"] is JObject ms)
+                    {
+                        var ranked = new List<(string Key, double Prio, int Ord)>();
+                        int ord = 0;
+                        foreach (var prop in ms.Properties())
+                        {
+                            ord++;
+                            if (!IsSafeFolderKey(prop.Name)) continue;
+                            if (prop.Value is not JObject mo) continue;
+                            if (!(mo["bEnabled"]?.Value<bool>() ?? false)) continue;
+                            double prio = mo["dLoadOrder"]?.Value<double>() ?? 0.0;
+                            ranked.Add((prop.Name, prio, ord));
+                        }
+                        foreach (var item in ranked.OrderByDescending(x => x.Prio).ThenByDescending(x => x.Ord))
+                        {
+                            string cand1 = Path.Combine(normMods, item.Key);
+                            if (Directory.Exists(cand1)) AddDir(cand1);
+                            if (!string.IsNullOrWhiteSpace(extraModsDir))
+                            {
+                                string cand2 = Path.Combine(extraModsDir.Trim().Trim('"'), item.Key);
+                                if (Directory.Exists(cand2)) AddDir(cand2);
+                            }
+                        }
+                    }
+                }
+                catch { }
+            }
+
+            // 2. Any remaining mod subdirectories in Mods / extraModsDir (covers portrait packs installed on disk without explicit modlist.json ordering)
+            try
+            {
+                foreach (string sub in Directory.EnumerateDirectories(normMods)) AddDir(sub);
+            }
+            catch { }
+        }
+        if (!string.IsNullOrWhiteSpace(extraModsDir) && Directory.Exists(extraModsDir))
+        {
+            try
+            {
+                foreach (string sub in Directory.EnumerateDirectories(extraModsDir.Trim().Trim('"'))) AddDir(sub);
+            }
+            catch { }
+        }
+
+        // 3. Base Game Content\Paks
+        if (!string.IsNullOrWhiteSpace(normGame))
+        {
+            AddDir(Path.Combine(normGame, "MW5Mercs", "Content", "Paks"));
+            AddDir(Path.Combine(normGame, "Content", "Paks"));
+        }
+
+        return dirs;
+    }
+
+    private static List<string> BuildCandidateTexturePaths(string id, string texturePath, string assetPath)
+    {
+        // Issue/bug is: List<string>.Contains(value, StringComparer) triggered CS1501 under net11.0-windows, and modded /PluginName/... Unreal mount paths were not normalized to Content/ paths.
+        // Solution is: deduplicate candidate paths with a case-insensitive HashSet<string> while preserving priority order and expanding /Game/ and /<Plugin>/ mount paths.
+        var list = new List<string>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        void AddUnique(string? s)
+        {
+            if (!string.IsNullOrWhiteSpace(s) && seen.Add(s)) list.Add(s);
+        }
+        void AddNorm(string s)
+        {
+            if (string.IsNullOrWhiteSpace(s)) return;
+            string p = s.Replace('\\', '/').Trim().TrimStart('/');
+            int dot = p.IndexOf('.');
+            if (dot > 0 && !p.EndsWith(".uasset", StringComparison.OrdinalIgnoreCase)) p = p[..dot] + ".uasset";
+            if (p.StartsWith("Game/", StringComparison.OrdinalIgnoreCase))
+            {
+                AddUnique("MW5Mercs/Content/" + p[5..]);
+                AddUnique(p[5..]);
+            }
+            else if (p.Contains('/'))
+            {
+                int slash = p.IndexOf('/');
+                string rootSeg = p[..slash];
+                string rest = p[(slash + 1)..];
+                if (!rootSeg.Equals("MW5Mercs", StringComparison.OrdinalIgnoreCase) && !rootSeg.Equals("Plugins", StringComparison.OrdinalIgnoreCase))
+                {
+                    AddUnique($"{rootSeg}/Content/{rest}");
+                    AddUnique($"MW5Mercs/Plugins/{rootSeg}/Content/{rest}");
+                }
+            }
+            AddUnique(p);
+            AddUnique(Path.GetFileNameWithoutExtension(p));
+        }
+        AddNorm(texturePath);
+        if (!string.IsNullOrWhiteSpace(id))
+        {
+            AddUnique(id);
+            AddUnique("T_" + id);
+            AddUnique("Portrait_" + id);
+            AddUnique(id + "_Texture");
+        }
+        if (!string.IsNullOrWhiteSpace(assetPath)) AddNorm(assetPath);
+        return list;
+    }
+
+    private static string? FindMatchingKey(IEnumerable<string> keys, List<string> targetPaths)
+    {
+        foreach (string cand in targetPaths)
+        {
+            string candNoExt = cand.EndsWith(".uasset", StringComparison.OrdinalIgnoreCase) ? cand[..^7] : cand;
+            foreach (string k in keys)
+            {
+                if (k.Equals(cand, StringComparison.OrdinalIgnoreCase)
+                    || k.EndsWith("/" + cand, StringComparison.OrdinalIgnoreCase)
+                    || k.EndsWith("/" + candNoExt + ".uasset", StringComparison.OrdinalIgnoreCase)
+                    || Path.GetFileNameWithoutExtension(k).Equals(candNoExt, StringComparison.OrdinalIgnoreCase))
+                {
+                    return k;
+                }
+            }
+        }
+        return null;
+    }
+
+    private static byte[]? TryDecodeDirectFromDirectory(string directory, List<string> targetPaths)
+    {
+        try
+        {
+            if (!Directory.EnumerateFiles(directory, "*.pak", SearchOption.AllDirectories).Any()) return null;
+            using var provider = new DefaultFileProvider(directory, SearchOption.AllDirectories, false, new VersionContainer(EGame.GAME_UE4_26));
+            provider.Initialize();
+            provider.SubmitKey(new FGuid(), new FAesKey(new byte[32]));
+            string? matchedKey = FindMatchingKey(provider.Files.Keys.Where(k => k.EndsWith(".uasset", StringComparison.OrdinalIgnoreCase)), targetPaths);
+            if (matchedKey == null) return null;
+            return LoadAndDecodePackage(provider, matchedKey, directory, allowCrossDirLookup: true);
+        }
+        catch { return null; }
+    }
+
+    private static byte[]? TryDecodeKeyFromDirectory(string directory, string matchedKey, List<string> targetPaths)
+    {
+        try
+        {
+            using var provider = new DefaultFileProvider(directory, SearchOption.AllDirectories, false, new VersionContainer(EGame.GAME_UE4_26));
+            provider.Initialize();
+            provider.SubmitKey(new FGuid(), new FAesKey(new byte[32]));
+            return LoadAndDecodePackage(provider, matchedKey, directory, allowCrossDirLookup: true);
+        }
+        catch { return null; }
+    }
+
+    private static byte[]? LoadAndDecodePackage(DefaultFileProvider provider, string matchedKey, string currentDir, bool allowCrossDirLookup)
+    {
+        var pkg = provider.LoadPackage(matchedKey);
+        var linkedTexPaths = new List<string>();
+        foreach (var export in pkg.GetExports())
+        {
+            if (string.Equals(export.ExportType, "Texture2D", StringComparison.OrdinalIgnoreCase))
+            {
+                byte[]? directPng = EncodeTexture2DExportToPng(export);
+                if (directPng != null && directPng.Length > 0) return directPng;
+            }
+            if ((export.ExportType ?? "").Contains("PortraitAsset", StringComparison.OrdinalIgnoreCase))
+            {
+                try
+                {
+                    var root = JObject.Parse(JsonConvert.SerializeObject(export));
+                    var props = root["Properties"] as JObject;
+                    if (props != null)
+                    {
+                        foreach (var tok in props.DescendantsAndSelf().OfType<JProperty>())
+                        {
+                            if ((tok.Name.Equals("ObjectPath", StringComparison.OrdinalIgnoreCase) || tok.Name.Equals("AssetPathName", StringComparison.OrdinalIgnoreCase))
+                                && tok.Value.Type == JTokenType.String)
+                            {
+                                string raw = (tok.Value.Value<string>() ?? "").Trim();
+                                if (raw.StartsWith("/", StringComparison.Ordinal) && raw.Length > 2 && !raw.StartsWith("/Script/", StringComparison.OrdinalIgnoreCase))
+                                {
+                                    int dot = raw.IndexOf('.');
+                                    string clean = (dot > 0 ? raw[..dot] : raw) + ".uasset";
+                                    if (!linkedTexPaths.Any(x => x.Equals(clean, StringComparison.OrdinalIgnoreCase)))
+                                        linkedTexPaths.Add(clean);
+                                }
+                            }
+                        }
+                    }
+                }
+                catch { }
+            }
+        }
+
+        // If matchedKey was an MWPortraitAsset, resolve its linked Texture2D across priority-ordered directories first (so portrait replacers win), then in the same provider
+        foreach (string linkedTexPath in linkedTexPaths)
+        {
+            var linkedTargets = BuildCandidateTexturePaths("", linkedTexPath, "");
+
+            if (allowCrossDirLookup)
+            {
+                foreach (var entry in _dirIndex)
+                {
+                    if (entry.Dir.Equals(currentDir, StringComparison.OrdinalIgnoreCase)) continue;
+                    string? crossKey = FindMatchingKey(entry.PortraitKeys, linkedTargets);
+                    if (crossKey == null) continue;
+                    try
+                    {
+                        using var crossProv = new DefaultFileProvider(entry.Dir, SearchOption.AllDirectories, false, new VersionContainer(EGame.GAME_UE4_26));
+                        crossProv.Initialize();
+                        crossProv.SubmitKey(new FGuid(), new FAesKey(new byte[32]));
+                        byte[]? crossPng = LoadAndDecodePackage(crossProv, crossKey, entry.Dir, allowCrossDirLookup: false);
+                        if (crossPng != null && crossPng.Length > 0) return crossPng;
+                    }
+                    catch { }
+                }
+            }
+
+            string? texKey = FindMatchingKey(provider.Files.Keys.Where(k => k.EndsWith(".uasset", StringComparison.OrdinalIgnoreCase)), linkedTargets);
+            if (texKey != null && !texKey.Equals(matchedKey, StringComparison.OrdinalIgnoreCase))
+            {
+                var texPkg = provider.LoadPackage(texKey);
+                foreach (var exp in texPkg.GetExports())
+                {
+                    if (string.Equals(exp.ExportType, "Texture2D", StringComparison.OrdinalIgnoreCase))
+                    {
+                        byte[]? localPng = EncodeTexture2DExportToPng(exp);
+                        if (localPng != null && localPng.Length > 0) return localPng;
+                    }
+                }
+            }
+        }
+        return null;
+    }
+
+    private static byte[]? EncodeTexture2DExportToPng(object export)
+    {
+        var pd = GetMemberValue(export, "PlatformData");
+        if (pd == null) return null;
+
+        string fmt = (GetMemberValue(export, "Format")?.ToString() ?? "").ToUpperInvariant();
+        if (string.IsNullOrWhiteSpace(fmt) || fmt.Contains("UNKNOWN"))
+            fmt = (GetMemberValue(pd, "PixelFormat")?.ToString() ?? "").ToUpperInvariant();
+
+        if (GetMemberValue(pd, "Mips") is not System.Collections.IEnumerable mipsEnum) return null;
+
+        object? bestMip = null;
+        int bestW = 0, bestH = 0;
+        byte[]? bestData = null;
+        foreach (var mip in mipsEnum)
+        {
+            if (mip == null) continue;
+            int w = Convert.ToInt32(GetMemberValue(mip, "SizeX") ?? 0);
+            int h = Convert.ToInt32(GetMemberValue(mip, "SizeY") ?? 0);
+            var bd = GetMemberValue(mip, "BulkData");
+            var data = GetMemberValue(bd, "Data") as byte[];
+            if (data == null || data.Length == 0 || w <= 0 || h <= 0 || w > 4096 || h > 4096) continue;
+            if (bestMip == null || (w >= 128 && w <= 512 && (bestW < 128 || bestW > 512 || w < bestW)) || (bestW < 128 && w > bestW))
+            {
+                bestMip = mip; bestW = w; bestH = h; bestData = data;
+            }
+        }
+        if (bestData == null || bestW <= 0 || bestH <= 0) return null;
+
+        byte[]? bgra = null;
+        if (fmt.Contains("B8G8R8A8")) bgra = DecodeBgra8(bestData, bestW, bestH);
+        else if (fmt.Contains("R8G8B8A8")) bgra = DecodeRgba8ToBgra(bestData, bestW, bestH);
+        else if (fmt.Contains("DXT1") || fmt.Contains("BC1")) bgra = DecodeDxt1(bestData, bestW, bestH);
+        else if (fmt.Contains("DXT3") || fmt.Contains("BC2")) bgra = DecodeDxt3(bestData, bestW, bestH);
+        else if (fmt.Contains("DXT5") || fmt.Contains("BC3")) bgra = DecodeDxt5(bestData, bestW, bestH);
+        else if (fmt.Contains("PF_G8") || fmt == "G8") bgra = DecodeG8(bestData, bestW, bestH);
+        if (bgra == null) return null;
+
+        using var bmp = new System.Drawing.Bitmap(bestW, bestH, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
+        var rect = new System.Drawing.Rectangle(0, 0, bestW, bestH);
+        var bmpData = bmp.LockBits(rect, System.Drawing.Imaging.ImageLockMode.WriteOnly, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
+        try
+        {
+            int stride = bmpData.Stride;
+            int rowBytes = bestW * 4;
+            for (int y = 0; y < bestH; y++)
+            {
+                System.Runtime.InteropServices.Marshal.Copy(bgra, y * rowBytes, IntPtr.Add(bmpData.Scan0, y * stride), rowBytes);
+            }
+        }
+        finally
+        {
+            bmp.UnlockBits(bmpData);
+        }
+
+        int outW = bestW, outH = bestH;
+        const int maxDim = 160;
+        if (outW > maxDim || outH > maxDim)
+        {
+            double scale = Math.Min((double)maxDim / outW, (double)maxDim / outH);
+            outW = Math.Max(1, (int)Math.Round(outW * scale));
+            outH = Math.Max(1, (int)Math.Round(outH * scale));
+            using var scaled = new System.Drawing.Bitmap(outW, outH, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
+            using (var g = System.Drawing.Graphics.FromImage(scaled))
+            {
+                g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
+                g.DrawImage(bmp, 0, 0, outW, outH);
+            }
+            using var msScaled = new MemoryStream();
+            scaled.Save(msScaled, System.Drawing.Imaging.ImageFormat.Png);
+            return msScaled.ToArray();
+        }
+
+        using var ms = new MemoryStream();
+        bmp.Save(ms, System.Drawing.Imaging.ImageFormat.Png);
+        return ms.ToArray();
+    }
+
+    private static byte[]? DecodeG8(byte[] src, int w, int h)
+    {
+        int need = w * h;
+        if (src.Length < need) return null;
+        byte[] dst = new byte[need * 4];
+        for (int i = 0; i < need; i++)
+        {
+            byte v = src[i];
+            int di = i * 4;
+            dst[di + 0] = v; dst[di + 1] = v; dst[di + 2] = v; dst[di + 3] = 255;
+        }
+        return dst;
+    }
+
+    private static byte[]? DecodeBgra8(byte[] src, int w, int h)
+    {
+        int need = w * h * 4;
+        if (src.Length < need) return null;
+        byte[] dst = new byte[need];
+        Buffer.BlockCopy(src, 0, dst, 0, need);
+        return dst;
+    }
+
+    private static byte[]? DecodeRgba8ToBgra(byte[] src, int w, int h)
+    {
+        int need = w * h * 4;
+        if (src.Length < need) return null;
+        byte[] dst = new byte[need];
+        for (int i = 0; i < need; i += 4)
+        {
+            dst[i + 0] = src[i + 2];
+            dst[i + 1] = src[i + 1];
+            dst[i + 2] = src[i + 0];
+            dst[i + 3] = src[i + 3];
+        }
+        return dst;
+    }
+
+    private static void Unpack565(ushort c, out byte r, out byte g, out byte b)
+    {
+        int r5 = (c >> 11) & 31;
+        int g6 = (c >> 5) & 63;
+        int b5 = c & 31;
+        r = (byte)((r5 << 3) | (r5 >> 2));
+        g = (byte)((g6 << 2) | (g6 >> 4));
+        b = (byte)((b5 << 3) | (b5 >> 2));
+    }
+
+    private static byte[]? DecodeDxt1(byte[] src, int w, int h)
+    {
+        int bw = (w + 3) / 4, bh = (h + 3) / 4;
+        if (src.Length < bw * bh * 8) return null;
+        byte[] dst = new byte[w * h * 4];
+        byte[] r = new byte[4], g = new byte[4], b = new byte[4], a = new byte[4];
+        int off = 0;
+        for (int by = 0; by < bh; by++)
+        {
+            for (int bx = 0; bx < bw; bx++)
+            {
+                ushort c0 = BitConverter.ToUInt16(src, off);
+                ushort c1 = BitConverter.ToUInt16(src, off + 2);
+                uint bits = BitConverter.ToUInt32(src, off + 4);
+                off += 8;
+                Unpack565(c0, out r[0], out g[0], out b[0]); a[0] = 255;
+                Unpack565(c1, out r[1], out g[1], out b[1]); a[1] = 255;
+                if (c0 > c1)
+                {
+                    r[2] = (byte)((2 * r[0] + r[1]) / 3); g[2] = (byte)((2 * g[0] + g[1]) / 3); b[2] = (byte)((2 * b[0] + b[1]) / 3); a[2] = 255;
+                    r[3] = (byte)((r[0] + 2 * r[1]) / 3); g[3] = (byte)((g[0] + 2 * g[1]) / 3); b[3] = (byte)((b[0] + 2 * b[1]) / 3); a[3] = 255;
+                }
+                else
+                {
+                    r[2] = (byte)((r[0] + r[1]) / 2); g[2] = (byte)((g[0] + g[1]) / 2); b[2] = (byte)((b[0] + b[1]) / 2); a[2] = 255;
+                    r[3] = 0; g[3] = 0; b[3] = 0; a[3] = 0;
+                }
+                for (int py = 0; py < 4; py++)
+                {
+                    int y = by * 4 + py;
+                    for (int px = 0; px < 4; px++)
+                    {
+                        int x = bx * 4 + px;
+                        int code = (int)((bits >> (2 * (py * 4 + px))) & 3);
+                        if (x < w && y < h)
+                        {
+                            int di = (y * w + x) * 4;
+                            dst[di + 0] = b[code]; dst[di + 1] = g[code]; dst[di + 2] = r[code]; dst[di + 3] = a[code];
+                        }
+                    }
+                }
+            }
+        }
+        return dst;
+    }
+
+    private static byte[]? DecodeDxt3(byte[] src, int w, int h)
+    {
+        int bw = (w + 3) / 4, bh = (h + 3) / 4;
+        if (src.Length < bw * bh * 16) return null;
+        byte[] dst = new byte[w * h * 4];
+        byte[] r = new byte[4], g = new byte[4], b = new byte[4];
+        int off = 0;
+        for (int by = 0; by < bh; by++)
+        {
+            for (int bx = 0; bx < bw; bx++)
+            {
+                ulong aBits = BitConverter.ToUInt64(src, off);
+                ushort c0 = BitConverter.ToUInt16(src, off + 8);
+                ushort c1 = BitConverter.ToUInt16(src, off + 10);
+                uint bits = BitConverter.ToUInt32(src, off + 12);
+                off += 16;
+                Unpack565(c0, out r[0], out g[0], out b[0]);
+                Unpack565(c1, out r[1], out g[1], out b[1]);
+                r[2] = (byte)((2 * r[0] + r[1]) / 3); g[2] = (byte)((2 * g[0] + g[1]) / 3); b[2] = (byte)((2 * b[0] + b[1]) / 3);
+                r[3] = (byte)((r[0] + 2 * r[1]) / 3); g[3] = (byte)((g[0] + 2 * g[1]) / 3); b[3] = (byte)((b[0] + 2 * b[1]) / 3);
+                for (int py = 0; py < 4; py++)
+                {
+                    int y = by * 4 + py;
+                    for (int px = 0; px < 4; px++)
+                    {
+                        int x = bx * 4 + px;
+                        int idx = py * 4 + px;
+                        int code = (int)((bits >> (2 * idx)) & 3);
+                        int a4 = (int)((aBits >> (4 * idx)) & 15);
+                        if (x < w && y < h)
+                        {
+                            int di = (y * w + x) * 4;
+                            dst[di + 0] = b[code]; dst[di + 1] = g[code]; dst[di + 2] = r[code]; dst[di + 3] = (byte)((a4 << 4) | a4);
+                        }
+                    }
+                }
+            }
+        }
+        return dst;
+    }
+
+    private static byte[]? DecodeDxt5(byte[] src, int w, int h)
+    {
+        int bw = (w + 3) / 4, bh = (h + 3) / 4;
+        if (src.Length < bw * bh * 16) return null;
+        byte[] dst = new byte[w * h * 4];
+        byte[] r = new byte[4], g = new byte[4], b = new byte[4], al = new byte[8];
+        int off = 0;
+        for (int by = 0; by < bh; by++)
+        {
+            for (int bx = 0; bx < bw; bx++)
+            {
+                al[0] = src[off]; al[1] = src[off + 1];
+                ulong aBits = 0;
+                for (int k = 0; k < 6; k++) aBits |= ((ulong)src[off + 2 + k]) << (8 * k);
+                if (al[0] > al[1])
+                {
+                    for (int k = 1; k <= 6; k++) al[k + 1] = (byte)(((7 - k) * al[0] + k * al[1]) / 7);
+                }
+                else
+                {
+                    for (int k = 1; k <= 4; k++) al[k + 1] = (byte)(((5 - k) * al[0] + k * al[1]) / 5);
+                    al[6] = 0; al[7] = 255;
+                }
+                ushort c0 = BitConverter.ToUInt16(src, off + 8);
+                ushort c1 = BitConverter.ToUInt16(src, off + 10);
+                uint bits = BitConverter.ToUInt32(src, off + 12);
+                off += 16;
+                Unpack565(c0, out r[0], out g[0], out b[0]);
+                Unpack565(c1, out r[1], out g[1], out b[1]);
+                r[2] = (byte)((2 * r[0] + r[1]) / 3); g[2] = (byte)((2 * g[0] + g[1]) / 3); b[2] = (byte)((2 * b[0] + b[1]) / 3);
+                r[3] = (byte)((r[0] + 2 * r[1]) / 3); g[3] = (byte)((g[0] + 2 * g[1]) / 3); b[3] = (byte)((b[0] + 2 * b[1]) / 3);
+                for (int py = 0; py < 4; py++)
+                {
+                    int y = by * 4 + py;
+                    for (int px = 0; px < 4; px++)
+                    {
+                        int x = bx * 4 + px;
+                        int idx = py * 4 + px;
+                        int code = (int)((bits >> (2 * idx)) & 3);
+                        int acode = (int)((aBits >> (3 * idx)) & 7);
+                        if (x < w && y < h)
+                        {
+                            int di = (y * w + x) * 4;
+                            dst[di + 0] = b[code]; dst[di + 1] = g[code]; dst[di + 2] = r[code]; dst[di + 3] = al[acode];
+                        }
+                    }
+                }
+            }
+        }
+        return dst;
+    }
+}
+
+
+internal static class PilotMetadataService
+{
+    // Issue/bug is: PilotMetadataService missed UE4 Blueprint UserDefinedStruct GUID suffixes on property names, missed DataTable row-key PilotQuirk tags and short Tier_Polarity_Subject row names, skipped non-trait PilotOverhaul tables/blueprints, and did not extract signed stat clauses from quirk tooltip text when numeric fields lived only in Blueprint graphs.
+    // Solution is: strip Blueprint _<index>_<32hex> GUID suffixes before property and stat-key matching, scan PilotOverhaul tables/assets/blueprints (excluding media), match full or canonicalized PilotQuirk tags across both row keys and bodies, follow linked GameplayEffect modifiers, extract signed stat clauses from descriptions when structured fields are absent, and merge richer metadata across paks.
+    private static readonly object CacheLock = new();
+    private static string _cachedRootKey = "";
+    private static object? _cachedPayload = null;
+    private static readonly System.Text.RegularExpressions.Regex BlueprintGuidSuffixRx =
+        new(@"_[0-9]+_[0-9A-Fa-f]{32}$", System.Text.RegularExpressions.RegexOptions.Compiled);
+    private static readonly System.Text.RegularExpressions.Regex QuirkTagRx =
+        new(@"PilotQuirk\.Quirks\.[A-Za-z0-9_.-]+", System.Text.RegularExpressions.RegexOptions.Compiled | System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+    private static readonly System.Text.RegularExpressions.Regex ShortQuirkRowRx =
+        new(@"^(?:Stats[._])?(Tier[1-5])[._](Positive|Negative)[._]([A-Za-z0-9_]+)$", System.Text.RegularExpressions.RegexOptions.Compiled | System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+    private static readonly System.Text.RegularExpressions.Regex SignedTextStatRx =
+        new(@"(?<![A-Za-z0-9])[+-]\d+(?:\.\d+)?%?(?:\s+[A-Za-z][A-Za-z0-9/\-]*){1,4}", System.Text.RegularExpressions.RegexOptions.Compiled);
+
+    private sealed class TraitMeta
+    {
+        public string Id { get; set; } = "";
+        public string DisplayName { get; set; } = "";
+        public string Description { get; set; } = "";
+        public List<string> Stats { get; set; } = new();
+        public string SourceMod { get; set; } = "";
+    }
+
+    private sealed class QuirkMeta
+    {
+        public string Tag { get; set; } = "";
+        public string DisplayName { get; set; } = "";
+        public string Description { get; set; } = "";
+        public List<string> Stats { get; set; } = new();
+        public string SourceMod { get; set; } = "";
+    }
+
+    private static string StripBlueprintGuidSuffix(string key)
+    {
+        if (string.IsNullOrWhiteSpace(key)) return "";
+        return BlueprintGuidSuffixRx.Replace(key.Trim(), "");
+    }
+
+    private static JToken? FindProp(JObject? obj, params string[] names)
+    {
+        if (obj == null) return null;
+        foreach (string n in names)
+        {
+            if (obj[n] != null) return obj[n];
+        }
+        foreach (var p in obj.Properties())
+        {
+            string clean = StripBlueprintGuidSuffix(p.Name);
+            foreach (string n in names)
+            {
+                if (clean.Equals(n, StringComparison.OrdinalIgnoreCase))
+                    return p.Value;
+            }
+        }
+        return null;
+    }
+
+    private static string ExtractCleanText(JToken? tok)
+    {
+        if (tok == null) return "";
+        if (tok.Type == JTokenType.String) return (tok.Value<string>() ?? "").Trim();
+        if (tok is JObject o)
+        {
+            foreach (string k in new[] { "LocalizedString", "SourceString", "CultureInvariantString", "Text", "DisplayName", "Name", "History" })
+            {
+                var found = FindProp(o, k);
+                if (found != null)
+                {
+                    string v = ExtractCleanText(found);
+                    if (!string.IsNullOrWhiteSpace(v)) return v;
+                }
+            }
+        }
+        return "";
+    }
+
+    private static string HumanizeStatName(string raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return "";
+        string s = StripBlueprintGuidSuffix(raw.Trim());
+        int dot = s.LastIndexOf('.');
+        if (dot >= 0 && dot + 1 < s.Length) s = s[(dot + 1)..];
+        int colon = s.LastIndexOf(':');
+        if (colon >= 0 && colon + 1 < s.Length) s = s[(colon + 1)..];
+        s = System.Text.RegularExpressions.Regex.Replace(s, "([a-z0-9])([A-Z])", "$1 $2");
+        s = s.Replace('_', ' ').Trim();
+        return s;
+    }
+
+    private static double? ExtractNumericValue(JToken? tok)
+    {
+        if (tok == null) return null;
+        if (tok.Type == JTokenType.Float || tok.Type == JTokenType.Integer) return tok.Value<double>();
+        if (tok is JObject o)
+        {
+            foreach (string k in new[] { "Value", "ScalableFloatMagnitude", "Magnitude", "FloatValue", "BaseValue", "Amount", "Delta", "Scalar", "ModifierValue", "ModValue", "StatValue", "CapBonus", "SkillBonus", "TierBonus", "Bonus" })
+            {
+                var found = FindProp(o, k);
+                if (found != null)
+                {
+                    double? nested = ExtractNumericValue(found);
+                    if (nested.HasValue) return nested;
+                }
+            }
+        }
+        return null;
+    }
+
+    private static string FormatSignedStat(string label, double val, string opHint = "")
+    {
+        string cleanLabel = HumanizeStatName(label);
+        if (string.IsNullOrWhiteSpace(cleanLabel)) return "";
+        string kl = cleanLabel.ToLowerInvariant();
+        string op = (opHint ?? "").ToLowerInvariant();
+
+        bool isMult = op.Contains("mult") || op.Contains("scale") || kl.Contains("mult") || kl.Contains("scale");
+        if (isMult)
+        {
+            if (Math.Abs(val - 1.0) < 1e-6) return "";
+            double pct = Math.Round((val - 1.0) * 100.0, 1);
+            if (Math.Abs(pct) < 1e-6) return "";
+            return $"{cleanLabel}: {(pct > 0 ? "+" : "")}{pct}%";
+        }
+        if ((kl.Contains("percent") || kl.Contains("pct") || kl.Contains("chance") || kl.Contains("rate") || kl.Contains("ratio"))
+            && Math.Abs(val) > 0 && Math.Abs(val) <= 2.0)
+        {
+            double pct = Math.Round(val * 100.0, 1);
+            if (Math.Abs(pct) < 1e-6) return "";
+            return $"{cleanLabel}: {(pct > 0 ? "+" : "")}{pct}%";
+        }
+        double rounded = Math.Round(val, 2);
+        if (Math.Abs(rounded) < 1e-6) return "";
+        return $"{cleanLabel}: {(rounded > 0 ? "+" : "")}{rounded}";
+    }
+
+    private static bool IsStatKeyName(string key)
+    {
+        string kl = StripBlueprintGuidSuffix(key).ToLowerInvariant();
+        if (string.IsNullOrWhiteSpace(kl)) return false;
+        if (kl == "id" || kl == "index" || kl == "tier" || kl == "priority" || kl == "version" || kl == "flags"
+            || kl == "order" || kl == "uid" || kl == "guid" || kl == "rarity" || kl == "weight" || kl == "sortorder")
+            return false;
+        string[] tokens =
+        {
+            "bonus", "mult", "mod", "damage", "heat", "cool", "range", "speed", "armor", "evas", "shield",
+            "skill", "ballist", "energy", "missile", "salvage", "cost", "upkeep", "chance", "rate", "xp",
+            "exp", "cap", "health", "injur", "crit", "spread", "recoil", "velocity", "proj", "dissipat",
+            "sensor", "radar", "lock", "turn", "accel", "torso", "melee", "salary", "pay", "reput",
+            "wage", "fatigue", "affinity", "potential", "rank", "accuracy", "duration", "gunnery",
+            "piloting", "tactics", "ecm", "bap", "jam", "jump", "ammo", "structure", "internal",
+            "repair", "recovery", "morale", "loyalty", "max", "min"
+        };
+        foreach (string t in tokens)
+        {
+            if (kl.Contains(t, StringComparison.Ordinal)) return true;
+        }
+        return false;
+    }
+
+    private static List<string> ExtractSignedStatsFromText(string text)
+    {
+        var results = new List<string>();
+        if (string.IsNullOrWhiteSpace(text)) return results;
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (System.Text.RegularExpressions.Match m in SignedTextStatRx.Matches(text))
+        {
+            string val = m.Value.Trim().TrimEnd('.', ',', ';', ':', ')');
+            if (val.Length >= 4 && seen.Add(val))
+                results.Add(val);
+            if (results.Count >= 6) break;
+        }
+        return results;
+    }
+
+    private static List<string> ExtractStatSummaries(JObject props, string fallbackDescription = "")
+    {
+        var stats = new List<string>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        void AddStat(string formatted)
+        {
+            if (!string.IsNullOrWhiteSpace(formatted) && seen.Add(formatted)) stats.Add(formatted);
+        }
+
+        void Walk(JToken? tok, int depth)
+        {
+            if (tok == null || depth > 7) return;
+            if (tok is JObject obj)
+            {
+                // 1. Check paired struct pattern: Attribute/Stat/Skill/Tag + Value/Magnitude/Amount/ModifierMagnitude (+ optional ModifierOp)
+                string pairedLabel = "";
+                var labelTok = FindProp(obj, "AttributeName", "Attribute", "Stat", "StatName", "StatType", "TargetStat", "PropertyName", "ModifierType", "Skill", "SkillType", "Key", "GameplayTag", "TagName");
+                if (labelTok != null)
+                {
+                    string cand = "";
+                    if (labelTok is JObject subObj)
+                        cand = ExtractCleanText(FindProp(subObj, "AttributeName", "TagName", "Name", "ObjectName"));
+                    else
+                        cand = ExtractCleanText(labelTok);
+                    if (!string.IsNullOrWhiteSpace(cand) && !cand.StartsWith("PilotQuirk.", StringComparison.OrdinalIgnoreCase))
+                        pairedLabel = cand;
+                }
+                if (!string.IsNullOrWhiteSpace(pairedLabel))
+                {
+                    string opHint = ExtractCleanText(FindProp(obj, "ModifierOp", "Operation", "Op"));
+                    var valTok = FindProp(obj, "ModifierMagnitude", "Magnitude", "ScalableFloatMagnitude", "Value", "Amount", "Delta", "FloatValue", "BaseValue", "Scalar", "Bonus", "ModifierValue", "ModValue", "StatValue", "CapBonus", "SkillBonus", "TierBonus");
+                    double? pairedVal = ExtractNumericValue(valTok);
+                    if (pairedVal.HasValue)
+                    {
+                        AddStat(FormatSignedStat(pairedLabel, pairedVal.Value, opHint));
+                    }
+                }
+
+                // 2. Check direct stat-named numeric or ScalableFloat properties (Blueprint GUID suffix aware)
+                foreach (var p in obj.Properties())
+                {
+                    string k = StripBlueprintGuidSuffix(p.Name);
+                    if (p.Value.Type == JTokenType.Float || p.Value.Type == JTokenType.Integer)
+                    {
+                        if (IsStatKeyName(k))
+                            AddStat(FormatSignedStat(k, p.Value.Value<double>()));
+                    }
+                    else if (p.Value is JObject childObj)
+                    {
+                        if (IsStatKeyName(k))
+                        {
+                            var nestedVal = ExtractNumericValue(childObj);
+                            if (nestedVal.HasValue)
+                                AddStat(FormatSignedStat(k, nestedVal.Value));
+                        }
+                        Walk(childObj, depth + 1);
+                    }
+                    else if (p.Value is JArray arr)
+                    {
+                        Walk(arr, depth + 1);
+                    }
+                }
+            }
+            else if (tok is JArray arr)
+            {
+                foreach (var item in arr) Walk(item, depth + 1);
+            }
+        }
+
+        Walk(props, 0);
+        if (stats.Count == 0 && !string.IsNullOrWhiteSpace(fallbackDescription))
+        {
+            foreach (string s in ExtractSignedStatsFromText(fallbackDescription))
+                AddStat(s);
+        }
+        return stats.Take(10).ToList();
+    }
+
+    private static List<string> ExtractLinkedEffectPaths(JObject props)
+    {
+        var paths = new List<string>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        void Walk(JToken? tok, int depth)
+        {
+            if (tok == null || depth > 6) return;
+            if (tok is JObject obj)
+            {
+                foreach (var p in obj.Properties())
+                {
+                    string cleanName = StripBlueprintGuidSuffix(p.Name);
+                    if ((cleanName.Equals("ObjectPath", StringComparison.OrdinalIgnoreCase) || cleanName.Equals("AssetPathName", StringComparison.OrdinalIgnoreCase))
+                        && p.Value.Type == JTokenType.String)
+                    {
+                        string raw = (p.Value.Value<string>() ?? "").Trim();
+                        if (raw.StartsWith("/", StringComparison.Ordinal) && raw.Length > 2
+                            && !raw.StartsWith("/Script/", StringComparison.OrdinalIgnoreCase)
+                            && (raw.Contains("GE_", StringComparison.OrdinalIgnoreCase)
+                             || raw.Contains("Effect", StringComparison.OrdinalIgnoreCase)
+                             || raw.Contains("Quirk", StringComparison.OrdinalIgnoreCase)
+                             || raw.Contains("Trait", StringComparison.OrdinalIgnoreCase)
+                             || raw.Contains("Buff", StringComparison.OrdinalIgnoreCase)
+                             || raw.Contains("Stat", StringComparison.OrdinalIgnoreCase)
+                             || raw.Contains("Skill", StringComparison.OrdinalIgnoreCase)))
+                        {
+                            int dot = raw.IndexOf('.');
+                            string clean = (dot > 0 ? raw[..dot] : raw) + ".uasset";
+                            if (seen.Add(clean)) paths.Add(clean);
+                        }
+                    }
+                    else if (p.Value is JObject || p.Value is JArray)
+                    {
+                        Walk(p.Value, depth + 1);
+                    }
+                }
+            }
+            else if (tok is JArray arr)
+            {
+                foreach (var item in arr) Walk(item, depth + 1);
+            }
+        }
+        Walk(props, 0);
+        return paths;
+    }
+
+    private static void EnrichStatsFromLinkedEffects(DefaultFileProvider provider, JObject sourceProps, List<string> targetStats)
+    {
+        var linkedPaths = ExtractLinkedEffectPaths(sourceProps);
+        if (linkedPaths.Count == 0) return;
+        var seen = new HashSet<string>(targetStats, StringComparer.OrdinalIgnoreCase);
+        var uassetKeys = provider.Files.Keys.Where(k => k.EndsWith(".uasset", StringComparison.OrdinalIgnoreCase)).ToList();
+
+        foreach (string lp in linkedPaths.Take(4))
+        {
+            string baseName = Path.GetFileNameWithoutExtension(lp);
+            string? match = uassetKeys.FirstOrDefault(k =>
+                k.EndsWith("/" + baseName + ".uasset", StringComparison.OrdinalIgnoreCase)
+                || Path.GetFileNameWithoutExtension(k).Equals(baseName, StringComparison.OrdinalIgnoreCase));
+            if (match == null) continue;
+            try
+            {
+                var effPkg = provider.LoadPackage(match);
+                foreach (var effExp in effPkg.GetExports())
+                {
+                    var effRoot = JObject.Parse(JsonConvert.SerializeObject(effExp));
+                    var effProps = effRoot["Properties"] as JObject;
+                    if (effProps == null) continue;
+                    foreach (string s in ExtractStatSummaries(effProps))
+                    {
+                        if (seen.Add(s)) targetStats.Add(s);
+                    }
+                }
+            }
+            catch { }
+        }
+    }
+
+    private static string ResolveQuirkTagFromRow(string rowKey, JObject rowProps, bool isQuirkTable)
+    {
+        var tagTok = FindProp(rowProps, "QuirkTag", "GameplayTag", "Tag", "TagName", "QuirkGameplayTag", "PilotQuirkTag");
+        if (tagTok != null)
+        {
+            string explicitText = tagTok.ToString(Formatting.None);
+            var mExplicit = QuirkTagRx.Match(explicitText);
+            if (mExplicit.Success) return mExplicit.Value;
+        }
+        var mKey = QuirkTagRx.Match(rowKey);
+        if (mKey.Success) return mKey.Value;
+        string rowText = rowProps.ToString(Formatting.None);
+        var mBody = QuirkTagRx.Match(rowText);
+        if (mBody.Success) return mBody.Value;
+        if (isQuirkTable)
+        {
+            var mShort = ShortQuirkRowRx.Match(rowKey.Trim());
+            if (mShort.Success)
+            {
+                return $"PilotQuirk.Quirks.Stats.{mShort.Groups[1].Value}.{mShort.Groups[2].Value}.{mShort.Groups[3].Value}";
+            }
+        }
+        return "";
+    }
+
+    private static bool IsExcludedMediaAsset(string key)
+    {
+        string kl = key.ToLowerInvariant();
+        if (kl.Contains("/textures/") || kl.Contains("/audio/") || kl.Contains("/sound/") || kl.Contains("/voices/")
+            || kl.Contains("/portraits/") || kl.Contains("/materials/") || kl.Contains("/meshes/") || kl.Contains("/animations/")
+            || kl.Contains("/icons/") || kl.Contains("/movies/") || kl.Contains("/video/"))
+            return true;
+        string fn = Path.GetFileNameWithoutExtension(kl);
+        return fn.StartsWith("t_", StringComparison.Ordinal) || fn.StartsWith("mi_", StringComparison.Ordinal)
+            || fn.StartsWith("sm_", StringComparison.Ordinal) || fn.StartsWith("sk_", StringComparison.Ordinal);
+    }
+
+    private static void MergeTrait(Dictionary<string, TraitMeta> map, TraitMeta incoming)
+    {
+        if (string.IsNullOrWhiteSpace(incoming.Id)) return;
+        if (!map.TryGetValue(incoming.Id, out var existing))
+        {
+            map[incoming.Id] = incoming;
+            return;
+        }
+        if ((string.IsNullOrWhiteSpace(existing.DisplayName) || existing.DisplayName.Equals(existing.Id, StringComparison.OrdinalIgnoreCase))
+            && !string.IsNullOrWhiteSpace(incoming.DisplayName))
+            existing.DisplayName = incoming.DisplayName;
+        if (string.IsNullOrWhiteSpace(existing.Description) && !string.IsNullOrWhiteSpace(incoming.Description))
+            existing.Description = incoming.Description;
+        if (incoming.Stats.Count > 0)
+        {
+            var seen = new HashSet<string>(existing.Stats, StringComparer.OrdinalIgnoreCase);
+            foreach (string s in incoming.Stats) if (seen.Add(s)) existing.Stats.Add(s);
+        }
+    }
+
+    private static void MergeQuirk(Dictionary<string, QuirkMeta> map, QuirkMeta incoming)
+    {
+        if (string.IsNullOrWhiteSpace(incoming.Tag)) return;
+        if (!map.TryGetValue(incoming.Tag, out var existing))
+        {
+            map[incoming.Tag] = incoming;
+            return;
+        }
+        if (string.IsNullOrWhiteSpace(existing.DisplayName) && !string.IsNullOrWhiteSpace(incoming.DisplayName))
+            existing.DisplayName = incoming.DisplayName;
+        if (string.IsNullOrWhiteSpace(existing.Description) && !string.IsNullOrWhiteSpace(incoming.Description))
+            existing.Description = incoming.Description;
+        if (incoming.Stats.Count > 0)
+        {
+            var seen = new HashSet<string>(existing.Stats, StringComparer.OrdinalIgnoreCase);
+            foreach (string s in incoming.Stats) if (seen.Add(s)) existing.Stats.Add(s);
+        }
+    }
+
+    public static object ListTraitsAndQuirks(string gameDir, string modsDir, string extraModsDir, bool forceRefresh = false)
+    {
+        lock (CacheLock)
+        {
+            var (effGame, effMods, effExtra) = PortraitThumbnailService.ResolveEffectiveRoots(gameDir, modsDir, extraModsDir);
+            string rootKey = $"{effGame}|{effMods}|{effExtra}";
+            if (!forceRefresh && _cachedPayload != null && _cachedRootKey.Equals(rootKey, StringComparison.OrdinalIgnoreCase))
+                return _cachedPayload;
+
+            var dirs = PortraitThumbnailService.BuildPrioritySearchDirs(effGame, effMods, effExtra);
+            var traitsById = new Dictionary<string, TraitMeta>(StringComparer.OrdinalIgnoreCase);
+            var quirksByTag = new Dictionary<string, QuirkMeta>(StringComparer.OrdinalIgnoreCase);
+
+            foreach (string dir in dirs)
+            {
+                try
+                {
+                    if (!Directory.EnumerateFiles(dir, "*.pak", SearchOption.AllDirectories).Any()) continue;
+                    string packName = PortraitThumbnailService.ResolvePackDisplayName(dir);
+                    bool isPilotMod = packName.Contains("pilot", StringComparison.OrdinalIgnoreCase)
+                        || Path.GetFileName(dir.TrimEnd('\\', '/')).Contains("pilot", StringComparison.OrdinalIgnoreCase);
+
+                    using var provider = new DefaultFileProvider(dir, SearchOption.AllDirectories, false, new VersionContainer(EGame.GAME_UE4_26));
+                    provider.Initialize();
+                    provider.SubmitKey(new FGuid(), new FAesKey(new byte[32]));
+
+                    var candidateKeys = provider.Files.Keys
+                        .Where(k => k.EndsWith(".uasset", StringComparison.OrdinalIgnoreCase)
+                                 && !IsExcludedMediaAsset(k)
+                                 && (k.Contains("pilottrait", StringComparison.OrdinalIgnoreCase)
+                                  || k.Contains("pilot_trait", StringComparison.OrdinalIgnoreCase)
+                                  || k.Contains("/traits/", StringComparison.OrdinalIgnoreCase)
+                                  || k.Contains("quirk", StringComparison.OrdinalIgnoreCase)
+                                  || (isPilotMod && (k.Contains("dt_", StringComparison.OrdinalIgnoreCase)
+                                                  || k.Contains("datatable", StringComparison.OrdinalIgnoreCase)
+                                                  || k.Contains("table", StringComparison.OrdinalIgnoreCase)
+                                                  || k.Contains("trait", StringComparison.OrdinalIgnoreCase)
+                                                  || k.Contains("stat", StringComparison.OrdinalIgnoreCase)
+                                                  || k.Contains("skill", StringComparison.OrdinalIgnoreCase)
+                                                  || k.Contains("perk", StringComparison.OrdinalIgnoreCase)
+                                                  || k.Contains("effect", StringComparison.OrdinalIgnoreCase)
+                                                  || k.Contains("ge_", StringComparison.OrdinalIgnoreCase)
+                                                  || k.Contains("buff", StringComparison.OrdinalIgnoreCase)))))
+                        .ToList();
+
+                    foreach (string key in candidateKeys)
+                    {
+                        try
+                        {
+                            bool isQuirkAsset = key.Contains("quirk", StringComparison.OrdinalIgnoreCase);
+                            var pkg = provider.LoadPackage(key);
+                            foreach (var export in pkg.GetExports())
+                            {
+                                string expType = export.ExportType ?? "";
+                                if (expType.Contains("PilotTrait", StringComparison.OrdinalIgnoreCase))
+                                {
+                                    string itemId = Path.GetFileNameWithoutExtension(key);
+                                    if (string.IsNullOrWhiteSpace(itemId)) continue;
+                                    var root = JObject.Parse(JsonConvert.SerializeObject(export));
+                                    var props = root["Properties"] as JObject ?? new JObject();
+                                    string dn = ExtractCleanText(FindProp(props, "DisplayName", "TraitName", "Name", "Title"));
+                                    string desc = ExtractCleanText(FindProp(props, "Description", "TraitDescription", "ShortDescription", "Tooltip"));
+                                    var stats = ExtractStatSummaries(props, desc);
+                                    EnrichStatsFromLinkedEffects(provider, props, stats);
+                                    MergeTrait(traitsById, new TraitMeta
+                                    {
+                                        Id = itemId,
+                                        DisplayName = string.IsNullOrWhiteSpace(dn) ? itemId : dn,
+                                        Description = desc,
+                                        Stats = stats,
+                                        SourceMod = packName
+                                    });
+                                }
+                                else if (expType.Equals("DataTable", StringComparison.OrdinalIgnoreCase)
+                                      || expType.Contains("Quirk", StringComparison.OrdinalIgnoreCase)
+                                      || expType.Contains("Trait", StringComparison.OrdinalIgnoreCase)
+                                      || expType.Contains("DataAsset", StringComparison.OrdinalIgnoreCase)
+                                      || isQuirkAsset)
+                                {
+                                    var root = JObject.Parse(JsonConvert.SerializeObject(export));
+                                    var rowsObj = (root["Rows"] as JObject)
+                                        ?? (root["RowMap"] as JObject)
+                                        ?? ((root["Properties"] as JObject)?["RowMap"] as JObject);
+                                    if (rowsObj != null)
+                                    {
+                                        bool quirkTable = isQuirkAsset || expType.Contains("Quirk", StringComparison.OrdinalIgnoreCase);
+                                        foreach (var rProp in rowsObj.Properties())
+                                        {
+                                            if (rProp.Value is not JObject rawRow) continue;
+                                            // Unwrap CUE4Parse FStructFallback Properties object
+                                            var rowProps = (rawRow["Properties"] as JObject) ?? rawRow;
+                                            string tag = ResolveQuirkTagFromRow(rProp.Name, rowProps, quirkTable);
+                                            if (!string.IsNullOrWhiteSpace(tag))
+                                            {
+                                                string dn = ExtractCleanText(FindProp(rowProps, "DisplayName", "Name", "Title", "QuirkName", "Label"));
+                                                string desc = ExtractCleanText(FindProp(rowProps, "Description", "Tooltip", "EffectDescription", "ShortDescription", "Details", "QuirkDescription", "Desc"));
+                                                var stats = ExtractStatSummaries(rowProps, desc);
+                                                EnrichStatsFromLinkedEffects(provider, rowProps, stats);
+                                                MergeQuirk(quirksByTag, new QuirkMeta
+                                                {
+                                                    Tag = tag,
+                                                    DisplayName = dn,
+                                                    Description = desc,
+                                                    Stats = stats,
+                                                    SourceMod = packName
+                                                });
+                                            }
+                                            else if (rProp.Name.Contains("PilotTrait", StringComparison.OrdinalIgnoreCase)
+                                                  || key.Contains("trait", StringComparison.OrdinalIgnoreCase))
+                                            {
+                                                string tid = rProp.Name.Trim();
+                                                if (string.IsNullOrWhiteSpace(tid) || tid.Length < 3) continue;
+                                                string dn = ExtractCleanText(FindProp(rowProps, "DisplayName", "TraitName", "Name", "Title"));
+                                                string desc = ExtractCleanText(FindProp(rowProps, "Description", "TraitDescription", "Tooltip", "ShortDescription"));
+                                                var stats = ExtractStatSummaries(rowProps, desc);
+                                                EnrichStatsFromLinkedEffects(provider, rowProps, stats);
+                                                if (!string.IsNullOrWhiteSpace(dn) || !string.IsNullOrWhiteSpace(desc) || stats.Count > 0)
+                                                {
+                                                    MergeTrait(traitsById, new TraitMeta
+                                                    {
+                                                        Id = tid,
+                                                        DisplayName = string.IsNullOrWhiteSpace(dn) ? tid : dn,
+                                                        Description = desc,
+                                                        Stats = stats,
+                                                        SourceMod = packName
+                                                    });
+                                                }
+                                            }
+                                        }
+                                    }
+                                    else if (root["Properties"] is JObject qProps)
+                                    {
+                                        string tag = ResolveQuirkTagFromRow(Path.GetFileNameWithoutExtension(key), qProps, isQuirkAsset);
+                                        if (!string.IsNullOrWhiteSpace(tag))
+                                        {
+                                            string dn = ExtractCleanText(FindProp(qProps, "DisplayName", "Name", "Title", "QuirkName", "Label"));
+                                            string desc = ExtractCleanText(FindProp(qProps, "Description", "Tooltip", "EffectDescription", "ShortDescription", "Details", "QuirkDescription"));
+                                            var stats = ExtractStatSummaries(qProps, desc);
+                                            EnrichStatsFromLinkedEffects(provider, qProps, stats);
+                                            MergeQuirk(quirksByTag, new QuirkMeta
+                                            {
+                                                Tag = tag,
+                                                DisplayName = dn,
+                                                Description = desc,
+                                                Stats = stats,
+                                                SourceMod = packName
+                                            });
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        catch { }
+                    }
+                }
+                catch { }
+            }
+
+            _cachedPayload = new
+            {
+                traits = traitsById.Values.Select(t => new { id = t.Id, displayName = t.DisplayName, description = t.Description, stats = t.Stats, sourceMod = t.SourceMod }).ToList(),
+                quirks = quirksByTag.Values.Select(q => new { tag = q.Tag, displayName = q.DisplayName, description = q.Description, stats = q.Stats, sourceMod = q.SourceMod }).ToList()
+            };
+            _cachedRootKey = rootKey;
+            return _cachedPayload;
+        }
+    }
 }
