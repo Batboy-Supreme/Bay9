@@ -740,8 +740,11 @@
    */
   .engine-expand-backdrop { display: none; position: fixed; inset: 0; background: rgba(4, 8, 14, 0.78); backdrop-filter: blur(2px); z-index: 1190; }
   .engine-expand-backdrop.open { display: block; }
-  #enginePreviewCard.is-expanded { position: fixed; inset: 34px 44px; z-index: 1200; margin: 0; display: flex; flex-direction: column; box-shadow: 0 24px 64px rgba(0, 0, 0, 0.85); }
-  #enginePreviewCard.is-expanded .engine-preview-box { flex: 1 1 auto; min-height: 0; height: auto; resize: none; }
+  /* Issue/bug is: .bay9-tac-host forced position: relative !important on #enginePreviewCard, overriding position: fixed and collapsing the expanded textarea to 2 rows.
+   * Solution is: enforce position: fixed !important with explicit viewport inset on #enginePreviewCard.is-expanded, keep a safe min-height floor on the textarea, and exclude .is-expanded from the .bay9-tac-host relative rule.
+   */
+  #enginePreviewCard.is-expanded { position: fixed !important; inset: 34px 44px; width: auto; height: auto; z-index: 1200; margin: 0; display: flex; flex-direction: column; box-shadow: 0 24px 64px rgba(0, 0, 0, 0.85); }
+  #enginePreviewCard.is-expanded .engine-preview-box { flex: 1 1 auto; min-height: 360px; height: auto; resize: none; }
   .engine-preview-box {
     width: 100%; min-height: 480px; resize: vertical; overflow: auto;
     background: var(--bg); color: var(--text); border: 1px solid var(--border-hi);
@@ -821,7 +824,7 @@
   /* Issue/bug is: forcing position: relative !important on .bay9-tac-host overrode position: absolute on .settings-popover, pushing the entire page down when Settings opened, and the 310px popover width clipped the long UI Font dropdown.
    * Solution is: scope position: relative away from .settings-popover so it stays position: absolute floating over the page, widen .settings-popover to 350px, and constrain select.ctrl width cleanly inside it.
    */
-  .bay9-tac-host:not(.settings-popover) {
+  .bay9-tac-host:not(.settings-popover):not(.is-expanded) {
     position: relative !important;
   }
   .bay9-tac-host {
