@@ -2,12 +2,12 @@
 
 **Author:** Batboy Supreme
 **Copyright:** Copyright (c) 2026 Batboy Supreme
-**Version:** 1.3.0
+**Version** 1.3.0 (private candidate for Windows testing)
 **License:** MIT
 **Platform:** Windows 10 / 11 (x64, standalone single-file `Bay9.exe`, .NET 11, offline, zero external runtime dependencies)
 **Nexus Mods:** https://www.nexusmods.com/mechwarrior5mercenaries/mods/1692
 **GitHub:** https://github.com/Batboy-Supreme/Bay9
-**Compatibility:** MechWarrior 5: Mercenaries (Steam, Epic Games, GOG, Xbox/Game Pass, and custom installs), Base Game + DLC 1 through DLC 9 (Heroes of the Inner Sphere, Kestrel Lancers, Call to Arms, Rise of Rasalhague, The Dragon's Gambit, Solaris Showdown, Shadow of Kerensky, Chaos Reign, Ashes & Ascension), YAML, YAW / YAW-CE, YAEC, Zatara, ZuluEquipment, PilotOverhaul - Eternal, Mech Delivery, and custom mod load orders.
+**Target configurations, pending live validation:** MechWarrior 5: Mercenaries (Steam, Epic Games, GOG, Xbox/Game Pass, and custom installs), Base Game + DLC 1 through DLC 9 (Heroes of the Inner Sphere, Kestrel Lancers, Call to Arms, Rise of Rasalhague, The Dragon's Gambit, Solaris Showdown, Shadow of Kerensky, Chaos Reign, Ashes & Ascension), YAML, YAW / YAW-CE, YAEC, Zatara, ZuluEquipment, PilotOverhaul - Eternal, Mech Delivery, and custom mod load orders.
 
 ## Overview
 
@@ -24,7 +24,7 @@ Traditional MechWarrior 5 save editors depend on static vanilla item lists and m
 - C-Bills, Weapons, Equipment, and Ammo: Browse the scanned mod catalog alongside loaded save inventory to add entries, adjust quantities, or remove items.
 - 9-Slot Active MechBay Hangar and Cold Storage: Displays Active Bays 1 through 9 as a grid next to Cold Storage (excluding planet market Mechs). Moves existing Mechs between Active Bay and Cold Storage via a 16-byte slot swap with `EMechLoadoutType::ColdStorageLoadout` updates and enclosing UE4 byte-length recalculation so YAML gear, Engine Cores, quirks, and paint remain intact. Also supports deleting Mechs, adding stripped chassis to Cold Storage, and copying `addmech <ID>` commands for YAML `F10` spawning.
 - Reputation and Factions: Safe 4-byte in-place editor for Mercenary Company Reputation and Faction Standings with Hero, Neutral, and Sworn Enemy presets and live MW5 tier badges.
-- Pilot Roster Skills: Edits numeric Pilot Skill Levels (1-10) and Caps (1-20 for PilotOverhaul - Eternal) in place without modifying PilotOverhaul - Eternal or Zatara trait data.
+- Pilots have separate skill, native trait, portrait and Pilot Overhaul quirk controls. New skill values use 1 to 20 and positive cap edits use 0 to 14. These are editor limits. XP above 10 is estimated. Existing higher stored caps are preserved on unrelated edits.
 - Progression-Gated Cantina Upgrades: Reads `bAreCantinasLocked` so global Cantina Upgrade toggles stay locked until Cantinas are unlocked in-game.
 
 ### 3. Read-Only DLC 1-9 Timeline, Owned DLC Filter, and Mission Progression Flowchart
@@ -39,29 +39,29 @@ Traditional MechWarrior 5 save editors depend on static vanilla item lists and m
 
 ### 5. Hardware-Aware UE4.26 Engine.ini Auditor, Tuner, and Passive Commit-Memory Monitor
 - Reads CPU physical and logical cores, 64-bit DXGI GPU VRAM, system RAM, and scanned mod count.
-- Audits existing `Engine.ini` files for stutter-inducing settings and invalid UE5 CVars, previews generated vs on-disk settings side by side, and writes updates with a one-time `.bay9_backup` and restore control.
+- Preview combines tuning settings with existing custom keys. Review the complete generated tab before Apply. Close MW5 first. A one-time original backup is kept if the file exists. Restore replaces the entire configuration. Existing custom scheduling overrides need review.
 - Optional Passive Live RAM and Windows Commit-Charge Monitor (off by default, zero background overhead) displaying System RAM, Commit Charge warning thresholds, and `MechWarrior-Win64-Shipping.exe` Working Set / Private Commit MB.
 
 ### 6. Per-Asset Mod Load-Order Conflict Inspector and modlist.json Hygiene
 - Reads `modlist.json`, every installed mod's `mod.json`, and every enabled mod's `.pak` `.uasset` file index via `CUE4Parse` without full package deserialization.
 - Displays Overridden By and Overriding mod pairs with exact colliding `/Game/.../*.uasset` file paths, flags 100% shadowed mods and critical core blueprint overrides (`TravelPlanner.uasset`, `MechManagementScreen.uasset`, `HUD_CrossHair.uasset`, `BattleGridWidget.uasset`), and checks `ModOptions` vs `YetAnotherMechlab` priority.
-- Safe `modlist.json` hygiene controls with automatic `modlist.json.bay9_backup` and Restore: Prune Ghost Entries, Materialize Author Defaults for implicit-zero entries, and per-mod Enable/Priority edits (blocked safely while MW5 is running).
+- Safe `modlist.json` hygiene controls with automatic `modlist.json.bay9_backup` and Restore: Prune Ghost Entries, Materialize Author Defaults for enabled entries with no priority (explicit zero is preserved), and per-mod Enable/Priority edits (blocked safely while MW5 is running).
 
 ### 7. Safety and UI Controls
-- Save (With Backup) and Save (No Backup) controls with a single loadable `<SaveName>_Backup.sav` registered in `Campaign.json` per loaded session, plus a Save Backup Manager supporting Restore, per-file Delete, and Prune (cleans legacy `.bak_*.sav` files).
+- Save (With Backup) creates one session snapshot when needed. Internal mech reloads keep it. If it changes on disk, check it before reloading. Explicit reload starts a new session and the next backed write can replace the snapshot. Save (No Backup) performs the same validation without retaining a new recovery copy. Restore preserves the current bytes separately in Backup Manager.
 - Live process and file-lock detection for `MechWarrior-Win64-Shipping.exe` to prevent partial writes.
 - Customizable UI: 8 color themes plus custom accent color, 8-color rotating Bay9 icon, native SVG 45-degree chamfered HUD framing, Bahnschrift default font with installed Windows font selector, 8pt-14pt scaling, hover tooltip toggle, weight-class SVG silhouettes, and draggable dividers.
 
 ## Installation and Usage
 
-1. Extract `Bay9.exe` to any local folder (no installer required).
-2. Launch `Bay9.exe` (runs locally and exits when its window closes).
+1. Build from source below. Extract the ZIP into its own folder and keep production v1.2.0 separate.
+2. Launch the built Bay9.exe from nexus_release. Use disposable copies during candidate testing.
 3. In Step 1 (Platform & Scan), confirm your MW5 install and Mods directory and run Full Scan once. Use Smart Delta Scan after adding or updating mods.
-4. In Step 2 (Save Editor), close MW5 (or return to the Main Menu), select a save, click Load Save, apply edits, and save. If Steam reports a Cloud Conflict on next launch, select Local Files.
+4. Close MW5, select a test save, make a change and write it. Reload in Bay9 and MW5. Resolve any cloud conflict only after checking which copy is current.
 
 ## Building from Source
 
-Requires Windows 10/11 and the .NET 11 SDK. Run `build.bat` to compile a self-contained single-file `Bay9.exe` (prints the SHA-256 hash on completion). VirusTotal scan links and release SHA-256 checksums are published with each binary release on Nexus Mods.
+Run build.bat in Windows Command Prompt with the .NET 11 SDK. The self-contained Windows x64 executable and its SHA-256 are produced locally. No publication or tag is required. The optional sync tool sends individual commits and cannot undo partial remote changes.
 
 ## Third-Party Libraries
 
@@ -71,11 +71,17 @@ Requires Windows 10/11 and the .NET 11 SDK. Run `build.bat` to compile a self-co
 ## Changelog
 
 ### v1.3.0
+- Validate MW5 property streams and candidate bytes, including nested portrait sizes, pilot counts and mech wrapper sizes. Unsupported schemas can block writes. Retain a separate original until in-game checks pass.
+- Bind writes to a loaded revision and serialize changes. Reject stale edits. Check restored data before replacement and show campaign registration failures.
+- Patch cash in place for unchanged stacks. Keep stable gear stack identifiers, reject invalid kit quantities and skip unknown items when a catalog is loaded. With no catalog, unverified imports require confirmation.
+- Remove forced parallel destruction and async loading from new profiles. Existing hardware-tuned Bay9 files may lose prior scheduling overrides. Unchecking a generated option removes it from the managed block. Review the merged preview before applying.
+- Cache assets by source for incremental scans. Treat equal priorities as estimates. Report unreadable indexes and use defaultLoadOrder for portraits. Upgrade CUE4Parse to 1.2.2.
+- Windows acceptance remains open for game loading, YAML gear, Pilot Overhaul effects and skill curves, actual package precedence, tuning stability, overlay and sync behavior.
 - Added Step 4 Per-Asset Mod Load-Order Conflict Inspector: expanded workspace reading `modlist.json`, `mod.json`, and enabled `.pak` `.uasset` indices via `CUE4Parse` with a 4-tile conflict summary strip, directional LOSES TO / WINS OVER priority cards, categorized Affected Assets pills, inline asset filtering, and Copy Paths.
-- Added `modlist.json` Hygiene Check and Safe Editor: detects ghost entries, unregistered mod folders, implicit-zero priority drift, 100% shadowed mods, and `ModOptions` vs `YetAnotherMechlab` ordering, with one-click Prune Ghosts, Materialize Author Defaults, per-mod Enable/Priority editing, and automatic `modlist.json.bay9_backup` + Restore.
+- Added `modlist.json` Hygiene Check and Safe Editor: detects ghost entries, unregistered mod folders, missing priorities, 100% shadowed mods, and `ModOptions` vs `YetAnotherMechlab` ordering, with one-click Prune Ghosts, Materialize Author Defaults, per-mod Enable/Priority editing, and automatic `modlist.json.bay9_backup` + Restore.
 - Added Owned DLC 1-9 Filter bar with one-click Auto-Detect Installed DLCs, syncing across the Mission Progression Flowchart, Deadline Alerts, and Live In-Game Tactical Navigator Overlay.
 - Upgraded Engine.ini Tuner with an optional Passive Live RAM and Windows Commit-Charge Monitor plus a larger resizable preview window and overlay Expand Preview / Collapse Preview toggle that keeps all other panels stationary.
-- Added Pilot Traits and PilotOverhaul Quirks Editor inside the Pilot Roster tab: live-scans installed `.pak` files for `MWPilotTraitDataAsset` traits and PilotOverhaul quirk definitions with normalized descriptions and stat values, Bay9 dark searchable scrollable pickers, one-click Add, Remove, and Clear All controls, selectable 0-14 Positive Quirk Cap, skill editing up to level 20, and atomic GVAS container size updates.
+- Pilot metadata combines installed assets, save tags and built-in suggestions. Unknown or inferred effects must be checked in game. Rescan after changing installed mods.
 - Added Visual Pilot Portrait Pack Picker inside the Pilot Roster tab: live-discovers all installed `.pak` portrait packs via `/api/portrait/list`, decodes BGRA8/RGBA8/DXT1/DXT3/DXT5/G8 textures respecting `modlist.json` override priority, renders 60x60 pilot card portraits, and safely updates `PortraitAssetId` in place.
 - Upgraded `.pak` scanner progress bar with live per-pak filename display, inner asset counters, size-weighted percentage tracking, and animated scanning state.
 
