@@ -27,12 +27,13 @@ internal sealed class CatalogEntry
 
 internal sealed class SourceFingerprint
 {
+    public string FileSet { get; set; } = "";
     public int PakCount { get; set; }
     public long TotalBytes { get; set; }
     public long LatestWriteTicks { get; set; }
 
     public bool Matches(SourceFingerprint? other) =>
-        other != null && PakCount == other.PakCount && TotalBytes == other.TotalBytes && LatestWriteTicks == other.LatestWriteTicks;
+        other != null && FileSet.Length > 0 && FileSet == other.FileSet && PakCount == other.PakCount && TotalBytes == other.TotalBytes && LatestWriteTicks == other.LatestWriteTicks;
 }
 
 internal sealed class AuditSampleEntry
@@ -159,6 +160,7 @@ internal sealed class SaveCampaignProgressDto
 
 internal sealed class SaveLoadResponse
 {
+    public string Revision { get; set; } = "";
     public string SavePath { get; set; } = "";
     public string FileName { get; set; } = "";
     public string DisplayName { get; set; } = "";
@@ -179,11 +181,16 @@ internal sealed class SaveLoadResponse
 
 internal sealed class SaveWriteRequest
 {
+    public string Revision { get; set; } = "";
     public string SavePath { get; set; } = "";
+    [JsonProperty(Required=Required.Always)]
     public bool SkipBackup { get; set; } = false;
+    [JsonProperty(Required=Required.Always)]
     public long Cbills { get; set; }
     public int? Reputation { get; set; }
+    [JsonProperty(Required=Required.Always)]
     public List<SaveItemDto> Weapons { get; set; } = new();
+    [JsonProperty(Required=Required.Always)]
     public List<SaveItemDto> Equipment { get; set; } = new();
     public List<SaveFactionStandingDto>? FactionStandings { get; set; }
     public List<SavePilotDto>? Pilots { get; set; }
@@ -192,6 +199,7 @@ internal sealed class SaveWriteRequest
 
 internal sealed class AddMechRequest
 {
+    public string Revision { get; set; } = "";
     public string SavePath { get; set; } = "";
     public string MechAssetId { get; set; } = "";
     public string AssetPath { get; set; } = "";
@@ -206,6 +214,7 @@ internal sealed class AddMechRequest
 
 internal sealed class MoveMechRequest
 {
+    public string Revision { get; set; } = "";
     public string SavePath { get; set; } = "";
     public string GuidHex { get; set; } = "";
     public string TargetMode { get; set; } = "active"; // "active" or "cold"
@@ -213,6 +222,7 @@ internal sealed class MoveMechRequest
 
 internal sealed class DeleteMechRequest
 {
+    public string Revision { get; set; } = "";
     public string SavePath { get; set; } = "";
     public string GuidHex { get; set; } = "";
 }
@@ -260,6 +270,7 @@ internal static class Mw5SaveService
         public int PmdInnerCountOffset { get; set; }
         public int InvObjSizeOffset { get; set; }
         public ulong InvObjSize { get; set; }
+        public int CbillsOffset { get; set; }
         public int BlockStart { get; set; }
         public int BlockEnd { get; set; }
         public long Cbills { get; set; }
@@ -268,7 +279,7 @@ internal static class Mw5SaveService
     }
 
     private static readonly object SessionBackupLock = new();
-    private static readonly HashSet<string> SessionBackedUpSaves = new(StringComparer.OrdinalIgnoreCase);
+    private static readonly Dictionary<string,string> SessionBackedUpSaves = new(StringComparer.OrdinalIgnoreCase);
 
     private static string ResolveSaveDisplayName(string savePath)
     {
@@ -314,13 +325,13 @@ internal static class Mw5SaveService
         return fileName;
     }
 
-    public static SaveLoadResponse LoadSave(string savePath)
+    public static SaveLoadResponse LoadSave(string savePath, bool refresh = false)
     {
         if (string.IsNullOrWhiteSpace(savePath) || !File.Exists(savePath))
         {
             throw new FileNotFoundException("Save file not found.", savePath);
         }
-        lock (SessionBackupLock) { SessionBackedUpSaves.Remove(Path.GetFullPath(savePath)); }
+        if (!refresh) lock (SessionBackupLock) { SessionBackedUpSaves.Remove(Path.GetFullPath(savePath)); }
 
         byte[] data = File.ReadAllBytes(savePath);
         var layout = ParseLayout(data);
@@ -331,6 +342,7 @@ internal static class Mw5SaveService
 
         return new SaveLoadResponse
         {
+            Revision = Digest(data),
             SavePath = savePath,
             FileName = Path.GetFileName(savePath),
             DisplayName = ResolveSaveDisplayName(savePath),
@@ -385,6 +397,7 @@ internal static class Mw5SaveService
         }
 
         byte[] orig = File.ReadAllBytes(req.SavePath);
+        CheckInput(req.SavePath, orig, req.Revision);
         var layout = ParseLayout(orig);
 
         EnsureSaveWritable(req.SavePath);
@@ -396,7 +409,30 @@ internal static class Mw5SaveService
             .Where(e => !string.IsNullOrWhiteSpace(e.ItemId) && e.Count > 0)
             .ToList();
 
-        byte[] newBlock = BuildInventoryThreeProps(req.Cbills, weaponsClean, equipClean);
+        // Issue/bug is: rebuilding every save could discard mod fields or regenerate stack identifiers.
+        // Solution is: copy untouched blocks verbatim and require lossless reconstruction before changing them.
+        Require(req.Cbills >= 0 && weaponsClean.Count == req.Weapons!.Count && equipClean.Count == req.Equipment!.Count,
+            "Invalid inventory submission.");
+        bool reuse = SameItems(layout.Weapons,weaponsClean) && SameItems(layout.Equipment,equipClean);
+        if (!reuse)
+        {
+            Require(orig.AsSpan(layout.BlockStart,layout.BlockEnd-layout.BlockStart).SequenceEqual(
+                BuildInventoryThreeProps(layout.Cbills,layout.Weapons,layout.Equipment)),
+                "Unrecognized inventory fields. Original preserved.");
+            var ids = new HashSet<Guid>();
+            foreach (var item in weaponsClean.Concat(equipClean))
+                Require(Guid.TryParseExact(item.GuidHex,"N",out var id) && id != Guid.Empty && ids.Add(id),
+                    "Missing or duplicate stack identity. Reload the save.");
+        }
+        byte[] newBlock = reuse ? orig[layout.BlockStart..layout.BlockEnd] : BuildInventoryThreeProps(req.Cbills, weaponsClean, equipClean);
+        // Issue/bug is: a cash-only edit could require rewriting unrelated mod inventory.
+        // Solution is: change only the existing Int64 payload when the stacks are unchanged.
+        if (reuse && req.Cbills != layout.Cbills)
+        {
+            Require(layout.CbillsOffset >= layout.BlockStart && layout.CbillsOffset <= layout.BlockEnd - 8,
+                "Missing C-Bills value. Original preserved.");
+            BitConverter.GetBytes(req.Cbills).CopyTo(newBlock, layout.CbillsOffset-layout.BlockStart);
+        }
         long delta = newBlock.LongLength - (layout.BlockEnd - layout.BlockStart);
 
         byte[] output = new byte[orig.LongLength + delta];
@@ -419,10 +455,14 @@ internal static class Mw5SaveService
         output = PatchPilotTraitsAndQuirks(output, req.Pilots);
         if (req.UnlockedMechTraits != null)
         {
-            var (isLocked, _) = ParseCantinaState(output);
-            if (!isLocked)
+            var (isLocked, previous) = ParseCantinaState(output);
+            if (!isLocked && !previous.Where(x=>!x.StartsWith("MechroleTrait_",StringComparison.OrdinalIgnoreCase)).ToHashSet(StringComparer.OrdinalIgnoreCase).SetEquals(req.UnlockedMechTraits))
             {
                 output = PatchUnlockedTraits(output, req.UnlockedMechTraits);
+                    var applied = ParseCantinaState(output).UnlockedTraits;
+                    var expectedTraits = previous.Where(x=>x.StartsWith("MechroleTrait_",StringComparison.OrdinalIgnoreCase))
+                        .Concat(req.UnlockedMechTraits).ToHashSet(StringComparer.OrdinalIgnoreCase);
+                    Require(expectedTraits.SetEquals(applied), "Cantina changes did not round-trip.");
             }
         }
 
@@ -436,13 +476,58 @@ internal static class Mw5SaveService
         // Solution is: deduplicate any repeated SlotId values inside each mech's CenterTorso in place (4-byte int patch, zero byte shifts).
         RepairDuplicateCenterTorsoSlotIds(output);
 
-        // Issue/bug is: any 1-byte length desync in PersistentModelData, RosterModel, PilotRoster, or PersonaData would write a save that UE4 cannot deserialize past the corrupted struct.
-        // Solution is: walk and verify every enclosing GVAS container boundary in memory before touching disk, throwing InvalidDataException and aborting the write if any length header is off by even 1 byte.
-        VerifyGvasContainerBoundaries(output);
+        var updated = ParseLayout(output);
+        Require(updated.Cbills == req.Cbills && SameItems(updated.Weapons,weaponsClean) && SameItems(updated.Equipment,equipClean),
+            "Inventory verification failed.");
+        CheckPilotEdits(output,req.Pilots);
 
-        string backupPath = CreateBackupAndWriteAtomically(req.SavePath, output, skipBackup: req.SkipBackup);
+        // Issue/bug is: an absent or shifted faction record could silently skip an edit.
+        // Solution is: check submitted standings and reputation on the finished buffer.
+        if (req.Reputation.HasValue || req.FactionStandings?.Count > 0)
+        {
+            var company = ParseMercCompany(output);
+            Require(!req.Reputation.HasValue || company.HasReputation && company.Reputation == req.Reputation, "Reputation mismatch.");
+            foreach (var f in req.FactionStandings ?? new())
+                Require(company.Factions.Any(x=>x.FactionId==f.FactionId && x.Standing==f.Standing), "Faction mismatch.");
+        }
+        string backupPath = CreateBackupAndWriteAtomically(req.SavePath, output, req.Revision, skipBackup: req.SkipBackup);
 
         return (backupPath, weaponsClean.Count, equipClean.Count, req.Cbills, factionsUpdated);
+    }
+
+    private static bool SameItems(List<SaveItemDto> a,List<SaveItemDto> b) =>
+        a.Count == b.Count && a.Zip(b).All(pair =>
+            string.Equals(pair.First.GuidHex,pair.Second.GuidHex,StringComparison.OrdinalIgnoreCase)
+            && pair.First.AssetType == pair.Second.AssetType && pair.First.ItemId == pair.Second.ItemId
+            && pair.First.HealthState == pair.Second.HealthState && pair.First.Count == pair.Second.Count);
+
+    // Issue/bug is: a valid container can still contain the wrong edit.
+    // Solution is: compare requested changes against a fresh parse before any disk operation.
+    private static void CheckPilotEdits(byte[] output, List<SavePilotDto>? requested)
+    {
+        if (requested == null || requested.Count == 0) return;
+        var pilots = ParsePilots(output);
+        foreach (var desired in requested)
+        {
+            Require(desired.Index >= 0 && desired.Index < pilots.Count, "Pilot not found.");
+            var actual = pilots[desired.Index];
+            // Callsign may be derived from a changed portrait. Identity uses the input revision and roster index.
+            if (desired.PortraitModified) Require(actual.PortraitId == desired.PortraitId, "Portrait not applied.");
+            if (desired.TraitsModified) Require(actual.Traits.SequenceEqual(desired.Traits), "Trait edit not applied.");
+            if (desired.QuirksModified)
+            {
+                Require(actual.Quirks.SequenceEqual(desired.Quirks), "Quirk edit not applied.");
+                if (desired.PositiveQuirkCap is int cap)
+                    Require(actual.SystemTags.Contains($"PilotQuirk.Logic.QuirkCap.{cap}Positive",StringComparer.OrdinalIgnoreCase),
+                        "Quirk cap not applied.");
+            }
+            foreach (var name in new[]{"Ballistics","Energy","Missile","Evasiveness","Shielding","HeatManagement"})
+            {
+                var a = GetPilotSkill(actual,name)!;
+                var b = GetPilotSkill(desired,name)!;
+                Require(a.Cap == b.Cap && a.TotalExp == b.TotalExp, $"Pilot {desired.Index}: {name} mismatch.");
+            }
+        }
     }
 
     private static InventoryLayout ParseLayout(byte[] data)
@@ -478,8 +563,16 @@ internal static class Mw5SaveService
             throw new InvalidDataException($"Unexpected InventoryModel class: {clsName}");
         }
 
-        int invEnd = invObjSizeOffset + 8 + 1 + (int)invObjSize;
-        int cbillsPropStart = -1;
+        // Issue/bug is: a shifted InventoryModel end could pass a containment test.
+        // Solution is: require a complete object and its exact terminating property.
+        int invEnd = checked(invObjSizeOffset + 9 + (int)invObjSize);
+        // MW5 can serialize a zero count after the final None. Never consume the next model to pad a bad size.
+        Require(invEnd <= data.Length && invEnd >= pos + 9 && IsValidGvasAsciiIdentifier(data,invEnd) &&
+            (data.AsSpan(invEnd-9,9).SequenceEqual(FStr("None")) ||
+             (invEnd >= pos + 13 && BitConverter.ToUInt32(data,invEnd-4)==0 &&
+              data.AsSpan(invEnd-13,9).SequenceEqual(FStr("None")))),
+            "InventoryModel terminator mismatch.");
+        int cbillsPropStart = -1, cbillsOffset = -1;
         int equipPropEnd = -1;
         long cbills = 0;
         var weapons = new List<SaveItemDto>();
@@ -515,11 +608,12 @@ internal static class Mw5SaveService
 
             int valStart = pos;
             int valEnd = valStart + (int)propSize;
+            Require(valEnd >= valStart && valEnd <= invEnd && invEnd <= data.Length, "Inventory property overflow.");
 
             if (propName == "AvailableCBills" && propType == "StructProperty")
             {
                 cbillsPropStart = propStart;
-                cbills = ParseCBills(data, valStart, valEnd);
+                cbills = ParseCBills(data, valStart, valEnd, out cbillsOffset);
             }
             else if (propName == "WeaponInventory" && propType == "StructProperty")
             {
@@ -545,6 +639,7 @@ internal static class Mw5SaveService
             PmdInnerCountOffset = pmdInnerCountOffset,
             InvObjSizeOffset = invObjSizeOffset,
             InvObjSize = invObjSize,
+            CbillsOffset = cbillsOffset,
             BlockStart = cbillsPropStart,
             BlockEnd = equipPropEnd,
             Cbills = cbills,
@@ -553,8 +648,9 @@ internal static class Mw5SaveService
         };
     }
 
-    private static long ParseCBills(byte[] data, int start, int end)
+    private static long ParseCBills(byte[] data, int start, int end, out int valueOffset)
     {
+        valueOffset = -1;
         int pos = start;
         while (pos < end)
         {
@@ -563,7 +659,11 @@ internal static class Mw5SaveService
             string ptype = ReadFString(data, ref pos);
             ulong psize = BitConverter.ToUInt64(data, pos);
             pos += 8 + 1;
-            if (name == "Value" && ptype == "Int64Property" && psize == 8) return BitConverter.ToInt64(data, pos);
+            if (name == "Value" && ptype == "Int64Property" && psize == 8 && pos <= end-8)
+            {
+                valueOffset = pos;
+                return BitConverter.ToInt64(data, pos);
+            }
             pos += (int)psize;
         }
         return 0;
@@ -590,15 +690,19 @@ internal static class Mw5SaveService
                 {
                     int p = arrStart;
                     int count = BitConverter.ToInt32(data, p); p += 4;
-                    _ = ReadFString(data, ref p);
-                    _ = ReadFString(data, ref p);
-                    _ = BitConverter.ToUInt64(data, p); p += 8;
+                    // Issue/bug is: a shorter inner Items span could be hidden by the outer inventory size.
+                    // Solution is: verify both ends and the declared number of complete elements.
+                    Require(ReadFString(data,ref p)=="Items" && ReadFString(data,ref p)=="StructProperty", "Invalid inventory array header.");
+                    ulong itemBytes = BitConverter.ToUInt64(data, p); p += 8;
                     _ = ReadFString(data, ref p);
                     p += 16 + 1;
+                    Require(p <= arrEnd && (ulong)(arrEnd-p) == itemBytes, "Inventory inner size mismatch.");
+                    Require(count >= 0 && count <= (arrEnd-p)/9 && arrEnd <= end, "Invalid inventory count or length.");
                     for (int i = 0; i < count && p < arrEnd; i++)
                     {
                         items.Add(ParseSingleInventoryElement(data, ref p, arrEnd));
                     }
+                    Require(p == arrEnd && items.Count == count, "Inventory item count mismatch.");
                 }
                 pos = arrEnd;
             }
@@ -1063,7 +1167,7 @@ internal static class Mw5SaveService
         return (sorted, bayCapacity);
     }
 
-    public static (string BackupPath, string Location, int BaySlot, int WeaponsLoaded, int EquipmentLoaded, bool UsedStockLoadout) AddStockMechToSave(string savePath, StockMechBlueprint bp, bool preferActiveBay)
+    public static (string BackupPath, string Location, int BaySlot, int WeaponsLoaded, int EquipmentLoaded, bool UsedStockLoadout) AddStockMechToSave(string savePath, StockMechBlueprint bp, bool preferActiveBay, string revision)
     {
         if (string.IsNullOrWhiteSpace(savePath) || !File.Exists(savePath))
         {
@@ -1075,6 +1179,7 @@ internal static class Mw5SaveService
         }
 
         byte[] orig = File.ReadAllBytes(savePath);
+        CheckInput(savePath, orig, revision);
 
         // Locate PersistentModelData outer & inner length headers
         int pmdName = IndexOfAscii(orig, "PersistentModelData\0", 0);
@@ -1230,14 +1335,18 @@ internal static class Mw5SaveService
             }
         }
 
-        string backupPath = CreateBackupAndWriteAtomically(savePath, output);
+        // Issue/bug is: a structurally valid wrapper can still target the wrong mech.
+        // Solution is: require a unique owned identity and verify each operation by re-reading its result.
+        Require(ParseOwnedMechs(output).Mechs.Count(m => m.GuidHex.Equals(Convert.ToHexString(newGuid),StringComparison.OrdinalIgnoreCase)
+            && m.AssetId == bp.MechAssetId && m.BaySlot == assignedBay) == 1, "Added mech did not round-trip.");
+        string backupPath = CreateBackupAndWriteAtomically(savePath, output, revision);
 
         int equipTotal = bp.PartEquipment.Sum(pe => pe.SlottedEquipment.Count);
         string loc = assignedBay > 0 ? $"Active Bay #{assignedBay}" : (preferActiveBay ? "Cold Storage (All Active Bays Full)" : "Cold Storage");
         return (backupPath, loc, assignedBay, bp.Weapons.Count, equipTotal, bp.FoundLoadoutAsset);
     }
 
-    public static (string BackupPath, string Location, int BaySlot) MoveMechBayInPlace(string savePath, string guidHex, bool moveToActive)
+    public static (string BackupPath, string Location, int BaySlot) MoveMechBayInPlace(string savePath, string guidHex, bool moveToActive, string revision)
     {
         if (string.IsNullOrWhiteSpace(savePath) || !File.Exists(savePath))
             throw new FileNotFoundException("Save file not found.", savePath);
@@ -1246,7 +1355,9 @@ internal static class Mw5SaveService
 
         byte[] targetGuid = Convert.FromHexString(guidHex);
         byte[] output = File.ReadAllBytes(savePath);
+        CheckInput(savePath, output, revision);
 
+        Require(ParseOwnedMechs(output).Mechs.Count(m => m.GuidHex.Equals(guidHex,StringComparison.OrdinalIgnoreCase)) == 1, "Expected one owned mech.");
         int msl = IndexOfAscii(output, "MechStorageList\0", 0);
         if (msl < 0) throw new InvalidDataException("MechStorageList not found in save file.");
         int sp = msl + "MechStorageList\0".Length;
@@ -1305,7 +1416,8 @@ internal static class Mw5SaveService
         // Solution is: add EMechLoadoutType::ColdStorageLoadout when moving to Cold Storage and remove it when moving to Active Bay, updating all enclosing byte lengths cleanly.
         output = ToggleMechColdStorageTag(output, targetGuid, setColdStorage: !moveToActive);
 
-        string backupPath = CreateBackupAndWriteAtomically(savePath, output);
+        Require(ParseOwnedMechs(output).Mechs.Any(m => m.GuidHex.Equals(guidHex,StringComparison.OrdinalIgnoreCase) && m.BaySlot == resultBay), "Mech move verification failed.");
+        string backupPath = CreateBackupAndWriteAtomically(savePath, output, revision);
 
         string loc = resultBay > 0 ? $"Active Bay #{resultBay}" : "Cold Storage";
         return (backupPath, loc, resultBay);
@@ -1823,7 +1935,7 @@ internal static class Mw5SaveService
         return orig;
     }
 
-    public static (string BackupPath, string RemovedAssetId) DeleteMechFromSave(string savePath, string guidHex)
+    public static (string BackupPath, string RemovedAssetId) DeleteMechFromSave(string savePath, string guidHex, string revision)
     {
         if (string.IsNullOrWhiteSpace(savePath) || !File.Exists(savePath))
             throw new FileNotFoundException("Save file not found.", savePath);
@@ -1832,7 +1944,9 @@ internal static class Mw5SaveService
 
         byte[] targetGuid = Convert.FromHexString(guidHex);
         byte[] orig = File.ReadAllBytes(savePath);
+        CheckInput(savePath, orig, revision);
 
+        Require(ParseOwnedMechs(orig).Mechs.Count(m => m.GuidHex.Equals(guidHex,StringComparison.OrdinalIgnoreCase)) == 1, "Expected one owned mech.");
         int pmdName = IndexOfAscii(orig, "PersistentModelData\0", 0);
         if (pmdName < 0) throw new InvalidDataException("Not a valid MW5 save file (missing PersistentModelData).");
         int pmdArr = IndexOfAscii(orig, "ArrayProperty\0", pmdName);
@@ -1983,7 +2097,8 @@ internal static class Mw5SaveService
             }
         }
 
-        string backupPath = CreateBackupAndWriteAtomically(savePath, output);
+        Require(!ParseOwnedMechs(output).Mechs.Any(m => m.GuidHex.Equals(guidHex,StringComparison.OrdinalIgnoreCase)), "Mech deletion failed.");
+        string backupPath = CreateBackupAndWriteAtomically(savePath, output, revision);
 
         return (backupPath, removedAssetId);
     }
@@ -2581,9 +2696,13 @@ internal static class Mw5SaveService
                             q += 8;
                             _ = ReadFString(output, ref q);
                             q += 1;
-                            // Issue/bug is: extreme SkillCap values above 20 can exceed PilotOverhaul - Eternal curves and distort cooldown or evasion math in-game.
-                            // Solution is: clamp SkillCap ByteProperty values to 1..20 to cover vanilla (10) and PilotOverhaul - Eternal (14-20) safely.
-                            if (q < subEnd) output[q] = (byte)Math.Clamp(targetSk.Cap, 1, 20);
+                            // Issue/bug is: an unrelated edit could reduce an existing modded cap.
+                            // Solution is: preserve stored values exactly and bound only deliberate changes.
+                            if (q < subEnd && output[q] != targetSk.Cap)
+                            {
+                                Require(targetSk.Cap is >= 1 and <= 20, "New skill cap outside editor range.");
+                                output[q] = (byte)targetSk.Cap;
+                            }
                         }
                     }
                     int te = IndexOfAscii(output, "TotalExp\0", p);
@@ -3266,6 +3385,7 @@ internal static class Mw5SaveService
             // Walk each PilotPersona element until its None terminator, validating PersonaData, PilotTraits, and Attributes inside
             int guard = 0;
             bool closed = false;
+            bool seenPersona = false;
             while (cur < c.PrEnd)
             {
                 if (++guard > 512)
@@ -3319,6 +3439,7 @@ internal static class Mw5SaveService
 
                 if (propType == "StructProperty" && propName == "PersonaData" && structType == "Persona")
                 {
+                    Require(!seenPersona, "Duplicate PersonaData."); seenPersona = true;
                     if (!WalkGvasPropertyListExact(data, propStart, propEnd, $"Pilot#{pi}.PersonaData", false, out string err))
                         throw new InvalidDataException($"Pre-write GVAS safety check failed: {err}");
                 }
@@ -3328,7 +3449,7 @@ internal static class Mw5SaveService
                     if (propSize < 4)
                         throw new InvalidDataException($"Pre-write GVAS safety check failed: Pilot #{pi}.Attributes size < 4.");
                     uint tagCount = BitConverter.ToUInt32(data, r); r += 4;
-                    if (tagCount > 1024)
+                    if (tagCount > 512)
                         throw new InvalidDataException($"Pre-write GVAS safety check failed: Pilot #{pi}.Attributes tag count {tagCount} out of range.");
                     for (uint ti = 0; ti < tagCount; ti++)
                     {
@@ -3344,19 +3465,38 @@ internal static class Mw5SaveService
                     int r = propStart;
                     if (r + 4 > propEnd)
                         throw new InvalidDataException($"Pre-write GVAS safety check failed: Pilot #{pi}.PilotTraits truncated count.");
-                    _ = BitConverter.ToUInt32(data, r); r += 4;
+                    uint traitCount = BitConverter.ToUInt32(data, r); r += 4;
                     _ = ReadFString(data, ref r);
                     if (ReadFString(data, ref r) != "StructProperty" || r + 8 > propEnd)
                         throw new InvalidDataException($"Pre-write GVAS safety check failed: Pilot #{pi}.PilotTraits malformed inner header.");
                     ulong innerSz = BitConverter.ToUInt64(data, r); r += 8;
-                    _ = ReadFString(data, ref r);
+                    Require(ReadFString(data, ref r) == "PilotTraitDataAssetId", "Unknown pilot trait schema.");
                     r += 17;
                     if (r + (long)innerSz != propEnd)
                         throw new InvalidDataException($"Pre-write GVAS safety check failed: Pilot #{pi}.PilotTraits inner size mismatch.");
+                    // Issue/bug is: a correct byte length can conceal a false trait count.
+                    // Solution is: walk each ID struct, including the empty-array case.
+                    Require(traitCount <= 256, "Unsupported pilot trait count.");
+                    for (uint k = 0; k < traitCount; k++)
+                    {
+                        int start = r;
+                        Require(ReadFString(data,ref r) == "ID" && ReadFString(data,ref r) == "StructProperty",
+                            "Malformed pilot trait.");
+                        int size = checked((int)BitConverter.ToUInt64(data,r)); r += 8;
+                        Require(ReadFString(data,ref r) == "PrimaryAssetId", "Unexpected trait ID.");
+                        r += 17;
+                        int stop = checked(r + size);
+                        Require(stop <= propEnd && start < r, "Trait overflow.");
+                        Require(WalkGvasPropertyListExact(data,r,stop,"Trait ID",false,out var reason),reason);
+                        r = stop;
+                        Require(ReadFString(data,ref r) == "None", "Missing trait terminator.");
+                    }
+                    Require(r == propEnd, "Pilot trait count mismatch.");
                 }
 
                 cur = propEnd;
             }
+            Require(seenPersona, "Missing PersonaData.");
             if (!closed)
                 throw new InvalidDataException($"Pre-write GVAS safety check failed: Pilot #{pi} missing None terminator before PilotRoster end {c.PrEnd}.");
         }
@@ -3544,8 +3684,9 @@ internal static class Mw5SaveService
             string bakStem = Path.GetFileNameWithoutExtension(backupPath);
             if (origStem.Equals(bakStem, StringComparison.OrdinalIgnoreCase)) return;
 
-            var root = JObject.Parse(File.ReadAllText(campaignJson, Encoding.UTF8));
-            if (root["Saves"] is not JArray saves) return;
+            var raw = File.ReadAllBytes(campaignJson);
+            var root = JObject.Parse(Encoding.UTF8.GetString(raw).TrimStart((char)0xfeff));
+            if (root["Saves"] is not JArray saves) throw new InvalidDataException("Missing campaign save record.");
 
             JObject? origEntry = null;
             int origIdx = -1;
@@ -3557,7 +3698,7 @@ internal static class Mw5SaveService
                 if (sfn.Equals(origStem, StringComparison.OrdinalIgnoreCase)) { origEntry = obj; origIdx = i; }
                 else if (sfn.Equals(bakStem, StringComparison.OrdinalIgnoreCase)) { existingBakIdx = i; }
             }
-            if (origEntry == null) return;
+            if (origEntry == null) throw new InvalidDataException("Missing campaign save record.");
 
             var bakEntry = (JObject)origEntry.DeepClone();
             bakEntry["SaveFileName"] = bakStem;
@@ -3569,59 +3710,169 @@ internal static class Mw5SaveService
             if (existingBakIdx >= 0) saves[existingBakIdx] = bakEntry;
             else saves.Insert(Math.Min(origIdx + 1, saves.Count), bakEntry);
 
-            string tmpJson = campaignJson + ".tmp_write";
-            File.WriteAllText(tmpJson, root.ToString(Formatting.Indented), Encoding.UTF8);
-            File.Move(tmpJson, campaignJson, overwrite: true);
+            StageReplace(campaignJson, Encoding.UTF8.GetBytes(root.ToString(Formatting.Indented)), Digest(raw));
         }
-        catch { }
+        catch (Exception ex) { throw new IOException("Campaign.json update failed.", ex); }
     }
 
-    private static string CreateBackupAndWriteAtomically(string savePath, byte[] output, bool skipBackup = false)
+    // Issue/bug is: sessions could overwrite stale input or advertise a backup that was never made.
+    // Solution is: bind writes to exact input bytes, validate staged output and report actual recovery state.
+    internal static readonly object SaveGate = new();
+    internal static string LastRevision = "", BackupWarning = "";
+    internal static string Digest(byte[] data) => Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(data));
+    private static void Require(bool valid, string detail)
     {
-        EnsureSaveWritable(savePath);
+        if (!valid) throw new InvalidDataException(detail);
+    }
 
-        // Issue/bug is: writing timestamped .bak_*.sav files on every save or mech edit created a stack of backup saves in-game.
-        // Solution is: keep one single <SaveName>_Backup.sav per save (named "<InGameName>_Backup" in Campaign.json) and snapshot once per loaded editing session.
-        string backupPath = GetSingleBackupPath(savePath);
-        if (!skipBackup && !Path.GetFullPath(savePath).Equals(Path.GetFullPath(backupPath), StringComparison.OrdinalIgnoreCase))
+    private static void CheckInput(string path, byte[] original, string revision)
+    {
+        Require(Path.GetExtension(path).Equals(".sav", StringComparison.OrdinalIgnoreCase)
+            && new FileInfo(path).LinkTarget == null, "Choose a regular .sav file.");
+        Require(Digest(original) == revision, "Save changed since load. Reload it before editing.");
+        ValidateSave(original);
+    }
+
+    internal static void ValidateSave(byte[] data)
+    {
+        // Issue/bug is: native MW5 property streams can begin directly with GameModeClass.
+        // Solution is: accept a bounded class property or a GVAS envelope and verify the same nested structures.
+        if (!data.AsSpan().StartsWith("GVAS"u8))
         {
-            string fullKey = Path.GetFullPath(savePath);
-            bool needSnapshot;
-            lock (SessionBackupLock)
-            {
-                needSnapshot = SessionBackedUpSaves.Add(fullKey) || !File.Exists(backupPath);
-            }
-            if (needSnapshot)
-            {
-                File.Copy(savePath, backupPath, overwrite: true);
-                SyncBackupInCampaignJson(savePath, backupPath);
-            }
+            int pos = 0;
+            Require(data.AsSpan().StartsWith(FStr("GameModeClass")), "Unrecognized MW5 save header.");
+            pos = FStr("GameModeClass").Length;
+            Require(ReadFString(data,ref pos) == "ObjectProperty" && pos + 9 <= data.Length,
+                "Invalid GameModeClass property.");
+            ulong size = BitConverter.ToUInt64(data,pos);
+            pos += 9;
+            Require(size >= 5 && size <= (ulong)(data.Length-pos), "Invalid game mode length.");
+            int end = pos + (int)size;
+            Require(!string.IsNullOrWhiteSpace(ReadFString(data,ref pos)) && pos == end &&
+                IsValidGvasAsciiIdentifier(data,end), "Invalid GameModeClass boundary.");
         }
+        VerifyGvasContainerBoundaries(data);
+        var inv = ParseLayout(data);
+        var roster = ResolveRosterContainerOffsets(data)!;
+        Require(inv.InvObjSizeOffset + 9L + checked((long)inv.InvObjSize) <= roster.PmdInnerCountOffset + 4L + roster.PmdInnerCount,
+            "Inventory exceeds PersistentModelData.");
+        Require(GetPilotSkillSetPositions(data, roster.PrStart, roster.PrEnd, roster.PrCount).Count == roster.PrCount,
+            "Pilot count does not match skill records.");
+        CheckWrappers(data, roster);
+    }
 
-        string tmpPath = savePath + ".tmp_write";
+    // Issue/bug is: replacing the roster alone cannot validate mech changes.
+    // Solution is: check nested size/count fields and walk every wrapper up to its own terminator.
+    private static void CheckWrappers(byte[] data, RosterContainerOffsets roster)
+    {
+        int key = IndexOfAscii(data, "MechLoadoutWrappers\0", 0);
+        if (key < 0) return;
+        int ss = IndexOfAscii(data, "SaveStateModel\0", roster.PmdInnerCountOffset);
+        Require(ss >= 0 && ss < key, "Missing save state.");
+        int p = ss + "SaveStateModel\0".Length;
+        Require(ReadFString(data, ref p) == "ObjectProperty", "Unexpected save state type.");
+        int end = checked(p + 9 + (int)BitConverter.ToUInt64(data,p));
+        Require(end <= roster.PmdInnerCountOffset + 4L + roster.PmdInnerCount && key < end, "Save state overflow.");
+        p = key + "MechLoadoutWrappers\0".Length;
+        Require(ReadFString(data, ref p) == "ArrayProperty", "Invalid mech array.");
+        int size = checked((int)BitConverter.ToUInt64(data,p)); p += 8;
+        Require(ReadFString(data,ref p) == "StructProperty", "Invalid mech element.");
+        p++;
+        int stop = checked(p + size);
+        Require(stop <= end && size >= 4, "Mech array overflow.");
+        int count = BitConverter.ToInt32(data,p); p += 4;
+        Require(count >= 0 && count <= 512, "Unsupported mech count.");
+        if (count == 0 && p == stop) return;
+        Require(ReadFString(data,ref p) == "MechLoadoutWrappers" && ReadFString(data,ref p) == "StructProperty", "Invalid wrapper header.");
+        int inner = checked((int)BitConverter.ToUInt64(data,p)); p += 8;
+        _ = ReadFString(data,ref p); p += 17;
+        Require(p + (long)inner == stop, "Wrapper length mismatch.");
+        for (int i = 0; i < count; i++)
+        {
+            int start = p;
+            int bd = IndexOfAscii(data,"ByteData\0",p);
+            Require(bd >= p && bd < stop, "Missing mech ByteData.");
+            p = bd + "ByteData\0".Length;
+            Require(ReadFString(data,ref p) == "ArrayProperty", "Invalid ByteData.");
+            int outer = checked((int)BitConverter.ToUInt64(data,p)); p += 8;
+            Require(ReadFString(data,ref p) == "ByteProperty", "Invalid ByteData type.");
+            p++;
+            int bytes = BitConverter.ToInt32(data,p); p += 4;
+            Require(bytes > 0 && outer == 4L + bytes && p + (long)bytes <= stop, "Mech payload size mismatch.");
+            p += bytes;
+            Require(ReadFString(data,ref p) == "None" && p <= stop, "Unsupported mech wrapper tail.");
+            Require(WalkGvasPropertyListExact(data,start,p,"Mech wrapper",false,out var err),err);
+        }
+        Require(p == stop, "Mech wrapper count mismatch.");
+    }
+
+    private static void CheckRevision(string path, string revision)
+    {
+        Require(Digest(File.ReadAllBytes(path)) == revision, "Destination changed. Reload before writing.");
+    }
+
+    internal static void StageReplace(string path, byte[] bytes, string? expected, bool createOnly = false)
+    {
+        string tmp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
         try
         {
-            File.WriteAllBytes(tmpPath, output);
-            Exception? lastEx = null;
-            for (int attempt = 0; attempt < 4; attempt++)
+            using (var stream = new FileStream(tmp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
             {
-                try
+                stream.Write(bytes);
+                stream.Flush(true);
+            }
+            Require(File.ReadAllBytes(tmp).AsSpan().SequenceEqual(bytes), "Staging verification failed.");
+            if (File.Exists(path) && new FileInfo(path).LinkTarget != null) throw new IOException("Linked destination refused.");
+            if (expected != null) CheckRevision(path,expected);
+            File.Move(tmp,path,overwrite: !createOnly);
+        }
+        finally { try { File.Delete(tmp); } catch (IOException) { } }
+    }
+
+    private static string CreateBackupAndWriteAtomically(string savePath, byte[] output, string revision, bool skipBackup = false, bool restoring = false)
+    {
+        ValidateSave(output);
+        EnsureSaveWritable(savePath);
+        string full = Path.GetFullPath(savePath);
+        using var guard = new Mutex(false, "Bay9Save_" + Digest(Encoding.UTF8.GetBytes(Path.GetDirectoryName(full)!.ToUpperInvariant())));
+        try { if (!guard.WaitOne(0)) throw new IOException("Another Bay9 save operation is running."); }
+        catch (AbandonedMutexException) { guard.ReleaseMutex(); throw new IOException("Previous save interrupted. Reload and verify."); }
+        try
+        {
+            LastRevision = BackupWarning = "";
+            byte[] original = File.ReadAllBytes(full);
+            Require(Digest(original) == revision && new FileInfo(full).LinkTarget == null, "Save changed. Reload it.");
+            string bak = "";
+            if (restoring)
+            {
+                bak = Path.ChangeExtension(full, "bak_" + DateTime.UtcNow.ToString("yyyyMMdd_HHmmss_fffffff") + ".sav");
+                StageReplace(bak, original, null, true);
+            }
+            else if (!skipBackup)
+            {
+                bak = GetSingleBackupPath(full);
+                Require(!bak.Equals(full,StringComparison.OrdinalIgnoreCase), "Choose the original save before using Save With Backup.");
+                lock (SessionBackupLock)
                 {
-                    File.Move(tmpPath, savePath, overwrite: true);
-                    return backupPath;
-                }
-                catch (IOException ex)
-                {
-                    lastEx = ex;
-                    Thread.Sleep(150);
+                    // Issue/bug is: a damaged or externally replaced backup could silently satisfy Save With Backup.
+                    // Solution is: recheck its exact contents before reusing a session snapshot.
+                    if (SessionBackedUpSaves.TryGetValue(full, out var snapshot) && File.Exists(bak))
+                        Require(new FileInfo(bak).LinkTarget == null && Digest(File.ReadAllBytes(bak)) == snapshot,
+                            "Session backup changed. Check the backup and reload the save.");
+                    else
+                    {
+                        StageReplace(bak, original, null);
+                        SessionBackedUpSaves[full] = revision;
+                        try { SyncBackupInCampaignJson(full,bak); }
+                        catch (Exception ex) { BackupWarning = "Backup saved. Campaign listing failed: " + ex.Message; }
+                    }
                 }
             }
-            throw new IOException("Could not replace save file because Windows or MechWarrior 5 locked it. Your original save and backup are untouched.", lastEx);
+            StageReplace(full,output,revision);
+            LastRevision = Digest(output);
+            return bak;
         }
-        finally
-        {
-            try { if (File.Exists(tmpPath)) File.Delete(tmpPath); } catch { }
-        }
+        finally { guard.ReleaseMutex(); }
     }
 
     // Issue/bug is: save progress parsing did not extract the player's current Star System or Inner Sphere region for tactical navigation.
@@ -4138,7 +4389,7 @@ internal static class Mw5SaveService
         string legacySavBak = Path.Combine(dir, $"{stem}.sav.bak");
         if (File.Exists(legacySavBak)) candidates.Add(legacySavBak);
 
-        foreach (string fp in candidates.Distinct(StringComparer.OrdinalIgnoreCase))
+        foreach (string fp in candidates.Where(x => IsBackupFor(savePath,x)).Distinct(StringComparer.OrdinalIgnoreCase))
         {
             var fi = new FileInfo(fp);
             list.Add(new
@@ -4152,7 +4403,7 @@ internal static class Mw5SaveService
         return list.OrderByDescending(x => ((dynamic)x).modified).ToList();
     }
 
-    public static string RestoreBackup(string savePath, string backupPath)
+    public static string RestoreBackup(string savePath, string backupPath, string revision)
     {
         if (string.IsNullOrWhiteSpace(savePath) || !File.Exists(savePath))
             throw new FileNotFoundException("Target save file not found.", savePath);
@@ -4166,9 +4417,22 @@ internal static class Mw5SaveService
         if (!saveDir.Equals(bakDir, StringComparison.OrdinalIgnoreCase) || !validBak)
             throw new InvalidOperationException("Backup file must be a valid backup file in the same save folder.");
 
+        // Issue/bug is: name suffix alone accepted another save's backup.
+        // Solution is: verify exact membership, exclude self and preserve the previous file on restore.
+        Require(IsBackupFor(savePath,backupPath) && new FileInfo(backupPath).LinkTarget == null,
+            "Select a backup belonging to this save.");
         EnsureSaveWritable(savePath);
         byte[] restoredBytes = File.ReadAllBytes(backupPath);
-        return CreateBackupAndWriteAtomically(savePath, restoredBytes, skipBackup: true);
+        return CreateBackupAndWriteAtomically(savePath, restoredBytes, revision, restoring: true);
+    }
+
+    private static bool IsBackupFor(string save, string target)
+    {
+        var name = Path.GetFileName(target);
+        var stem = Path.GetFileNameWithoutExtension(save);
+        return Path.GetExtension(save).Equals(".sav",StringComparison.OrdinalIgnoreCase)
+            && !Path.GetFullPath(save).Equals(Path.GetFullPath(target),StringComparison.OrdinalIgnoreCase)
+            && Regex.IsMatch(name, "^"+Regex.Escape(stem)+@"(?:_Backup\.sav|\.sav\.bak|\.bak_[^/\\]+\.sav)\z",RegexOptions.IgnoreCase);
     }
 
     public static int PruneOldBackups(string savePath, int keepLatest = 0, bool deleteAll = false, string? specificBackupPath = null)
@@ -4187,10 +4451,7 @@ internal static class Mw5SaveService
             string targetDir = (Path.GetDirectoryName(fullTarget) ?? "").TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
             string targetName = Path.GetFileName(fullTarget);
             bool isAllowedBackup = targetDir.Equals(fullDir, StringComparison.OrdinalIgnoreCase)
-                && targetName.StartsWith(stem, StringComparison.OrdinalIgnoreCase)
-                && (targetName.Equals($"{stem}_Backup.sav", StringComparison.OrdinalIgnoreCase)
-                    || targetName.Contains(".bak_", StringComparison.OrdinalIgnoreCase)
-                    || targetName.Equals($"{stem}.sav.bak", StringComparison.OrdinalIgnoreCase));
+                && IsBackupFor(savePath, fullTarget);
             if (isAllowedBackup && File.Exists(fullTarget))
             {
                 try { File.Delete(fullTarget); return 1; } catch { return 0; }
@@ -4252,10 +4513,17 @@ internal static class Mw5SaveService
 
     private static string ReadFString(byte[] buf, ref int pos)
     {
-        int n = BitConverter.ToInt32(buf, pos); pos += 4;
-        if (n == 0) return "";
-        if (n > 0) { string s = Encoding.UTF8.GetString(buf, pos, Math.Max(0, n - 1)); pos += n; return s; }
-        int chars = -n; string u = Encoding.Unicode.GetString(buf, pos, Math.Max(0, chars * 2 - 2)); pos += chars * 2; return u;
+        // Issue/bug is: malformed string lengths could overflow a cursor or mask truncation.
+        // Solution is: validate the encoded range before decoding either native string format.
+        Require(pos >= 0 && pos <= buf.Length-4, "Truncated string length.");
+        int n = BitConverter.ToInt32(buf,pos); pos += 4;
+        if (n==0) return "";
+        int unit = n>0?1:2;
+        long bytes = Math.Abs((long)n)*unit;
+        Require(bytes<=buf.Length-pos, "String outside save.");
+        string result = (n>0?Encoding.UTF8:Encoding.Unicode).GetString(buf,pos,(int)bytes-unit);
+        pos += (int)bytes;
+        return result;
     }
 
     private static int IndexOfAscii(byte[] haystack, string needle, int start)
@@ -4498,6 +4766,17 @@ internal static class Program
 
         try
         {
+            // Issue/bug is: writes must originate from this local user interface.
+            // Solution is: check host and same-origin JSON for save mutations before parsing input.
+            if (method == "POST" && (path.StartsWith("/api/save/") || path.StartsWith("/api/engine-ini/") || path.StartsWith("/api/mods/modlist/")))
+            {
+                var origin = ctx.Request.Headers["Origin"];
+                var local = "http://127.0.0.1:" + ctx.Request.LocalEndPoint!.Port;
+                if (!string.Equals(ctx.Request.Url?.GetLeftPart(UriPartial.Authority),local,StringComparison.OrdinalIgnoreCase)
+                    || (origin != null && !string.Equals(origin,local,StringComparison.OrdinalIgnoreCase))
+                    || !string.Equals(ctx.Request.ContentType?.Split(';')[0].Trim(),"application/json",StringComparison.OrdinalIgnoreCase))
+                { WriteJson(ctx.Response,403,new { error = "Use the Bay9 window for save operations." }); return; }
+            }
             if (method == "GET" && path == "/api/ping")
             {
                 HasSeenClient = true;
@@ -4608,11 +4887,15 @@ internal static class Program
                 WriteJson(ctx.Response, 200, ListRecentSaves());
                 return;
             }
+            // Issue/bug is: overlapping HTTP requests can mutate a save during a reload.
+            // Solution is: serialize load, restore, cleanup and write handlers.
+            lock (Mw5SaveService.SaveGate)
+            {
             if (method == "POST" && path == "/api/save/load")
             {
                 var req = ParseJObjectOrEmpty(ReadBody(ctx.Request));
                 string sp = req["savePath"]?.Value<string>() ?? "";
-                var loaded = Mw5SaveService.LoadSave(sp);
+                var loaded = Mw5SaveService.LoadSave(sp, req["refresh"]?.Value<bool>() == true);
                 LiveOverlayService.NotifyLoadedSave(loaded);
                 WriteJson(ctx.Response, 200, loaded);
                 return;
@@ -4621,7 +4904,7 @@ internal static class Program
             {
                 var req = JsonConvert.DeserializeObject<SaveWriteRequest>(ReadBody(ctx.Request)) ?? throw new InvalidDataException("Invalid save write payload.");
                 var r = Mw5SaveService.WriteSave(req);
-                WriteJson(ctx.Response, 200, new { saved = true, backupPath = r.BackupPath, weaponCount = r.WeaponCount, equipmentCount = r.EquipmentCount, cbills = r.Cbills, factionsUpdated = r.FactionsUpdated });
+                WriteJson(ctx.Response, 200, new { saved = true, revision = Mw5SaveService.LastRevision, backupWarning = Mw5SaveService.BackupWarning, backupPath = r.BackupPath, weaponCount = r.WeaponCount, equipmentCount = r.EquipmentCount, cbills = r.Cbills, factionsUpdated = r.FactionsUpdated });
                 return;
             }
             if (method == "POST" && path == "/api/save/add-mech")
@@ -4631,12 +4914,12 @@ internal static class Program
                 // Solution is: force stripped Cold Storage adds.
                 req.Stripped = true;
                 var bp = ExtractStockMechBlueprintFromPaks(req);
-                var r = Mw5SaveService.AddStockMechToSave(req.SavePath, bp, preferActiveBay: false);
+                var r = Mw5SaveService.AddStockMechToSave(req.SavePath, bp, preferActiveBay: false, revision: req.Revision);
                 WriteJson(ctx.Response, 200, new
                 {
                     added = true,
                     mechAssetId = req.MechAssetId,
-                    backupPath = r.BackupPath,
+                    backupWarning = Mw5SaveService.BackupWarning, backupPath = r.BackupPath,
                     location = r.Location
                 });
                 return;
@@ -4645,15 +4928,15 @@ internal static class Program
             {
                 var req = JsonConvert.DeserializeObject<MoveMechRequest>(ReadBody(ctx.Request)) ?? throw new InvalidDataException("Invalid move-mech payload.");
                 bool toActive = string.Equals(req.TargetMode, "active", StringComparison.OrdinalIgnoreCase);
-                var r = Mw5SaveService.MoveMechBayInPlace(req.SavePath, req.GuidHex, toActive);
-                WriteJson(ctx.Response, 200, new { moved = true, backupPath = r.BackupPath, location = r.Location, baySlot = r.BaySlot });
+                var r = Mw5SaveService.MoveMechBayInPlace(req.SavePath, req.GuidHex, toActive, revision: req.Revision);
+                WriteJson(ctx.Response, 200, new { moved = true, backupWarning = Mw5SaveService.BackupWarning, backupPath = r.BackupPath, location = r.Location, baySlot = r.BaySlot });
                 return;
             }
             if (method == "POST" && path == "/api/save/delete-mech")
             {
                 var req = JsonConvert.DeserializeObject<DeleteMechRequest>(ReadBody(ctx.Request)) ?? throw new InvalidDataException("Invalid delete-mech payload.");
-                var r = Mw5SaveService.DeleteMechFromSave(req.SavePath, req.GuidHex);
-                WriteJson(ctx.Response, 200, new { deleted = true, backupPath = r.BackupPath, removedAssetId = r.RemovedAssetId });
+                var r = Mw5SaveService.DeleteMechFromSave(req.SavePath, req.GuidHex, revision: req.Revision);
+                WriteJson(ctx.Response, 200, new { deleted = true, backupWarning = Mw5SaveService.BackupWarning, backupPath = r.BackupPath, removedAssetId = r.RemovedAssetId });
                 return;
             }
             if (method == "POST" && path == "/api/save/backups")
@@ -4666,7 +4949,7 @@ internal static class Program
             if (method == "POST" && path == "/api/save/restore-backup")
             {
                 var req = ParseJObjectOrEmpty(ReadBody(ctx.Request));
-                string safetyBak = Mw5SaveService.RestoreBackup(req["savePath"]?.Value<string>() ?? "", req["backupPath"]?.Value<string>() ?? "");
+                string safetyBak = Mw5SaveService.RestoreBackup(req["savePath"]?.Value<string>() ?? "", req["backupPath"]?.Value<string>() ?? "", req["revision"]?.Value<string>() ?? "");
                 WriteJson(ctx.Response, 200, new { restored = true, safetyBackup = safetyBak });
                 return;
             }
@@ -4679,6 +4962,7 @@ internal static class Program
                 int deleted = Mw5SaveService.PruneOldBackups(req["savePath"]?.Value<string>() ?? "", keep, deleteAll, specificPath);
                 WriteJson(ctx.Response, 200, new { deleted });
                 return;
+            }
             }
             if (method == "POST" && path == "/api/scan")
             {
@@ -4698,32 +4982,30 @@ internal static class Program
                 var hw = EngineIniService.DetectHardware(modCount, forceRefresh: true);
                 var audit = EngineIniService.AuditEngineIni(hw.EngineIniPath);
                 var rec = EngineIniService.BuildRecommendedOptions(hw);
-                WriteJson(ctx.Response, 200, new { hardware = hw, audit, recommendedOptions = rec });
+                var revision = EngineIniService.RevisionOf(hw.EngineIniPath);
+                WriteJson(ctx.Response, 200, new { revision, hardware = hw, audit, recommendedOptions = rec });
                 return;
             }
             if (method == "POST" && path == "/api/engine-ini/preview")
             {
                 var req = JsonConvert.DeserializeObject<EngineIniOptions>(ReadBody(ctx.Request)) ?? new EngineIniOptions();
                 var hw = EngineIniService.DetectHardware(GetDetectedModCount(), forceRefresh: false);
-                string text = EngineIniService.GenerateEngineIni(req, hw);
-                WriteJson(ctx.Response, 200, new { generatedText = text, engineIniPath = hw.EngineIniPath });
+                var preview = EngineIniService.Preview(req,hw);
+                WriteJson(ctx.Response,200,new { generatedText = preview.Text, revision = preview.Revision, engineIniPath = hw.EngineIniPath });
                 return;
             }
             if (method == "POST" && path == "/api/engine-ini/apply")
             {
                 var req = JsonConvert.DeserializeObject<EngineIniApplyRequest>(ReadBody(ctx.Request)) ?? new EngineIniApplyRequest();
                 var hw = EngineIniService.DetectHardware(GetDetectedModCount());
-                string content = string.IsNullOrWhiteSpace(req.Content)
-                    ? EngineIniService.GenerateEngineIni(req.Options ?? EngineIniService.BuildRecommendedOptions(hw), hw)
-                    : req.Content;
-                var result = EngineIniService.ApplyEngineIni(content, hw.EngineIniPath);
-                WriteJson(ctx.Response, 200, new { applied = true, path = result.Path, backupPath = result.BackupPath, backupCreated = result.BackupCreated });
+                var result = EngineIniService.ApplyEngineIni(req.Content, hw.EngineIniPath, req.Revision);
+                WriteJson(ctx.Response, 200, new { applied = true, revision = EngineIniService.RevisionOf(hw.EngineIniPath), path = result.Path, backupPath = result.BackupPath, backupCreated = result.BackupCreated });
                 return;
             }
             if (method == "POST" && path == "/api/engine-ini/restore")
             {
                 var hw = EngineIniService.DetectHardware(GetDetectedModCount());
-                string restoredPath = EngineIniService.RestoreEngineIni(hw.EngineIniPath);
+                string restoredPath = EngineIniService.RestoreEngineIni(hw.EngineIniPath, ParseJObjectOrEmpty(ReadBody(ctx.Request))["Revision"]?.Value<string>() ?? "");
                 WriteJson(ctx.Response, 200, new { restored = true, path = restoredPath });
                 return;
             }
@@ -4846,6 +5128,8 @@ internal static class Program
             if (paks.Count == 0) return null;
             return new SourceFingerprint
             {
+                FileSet = Mw5SaveService.Digest(Encoding.UTF8.GetBytes(string.Join("\n", paks.OrderBy(f=>f.FullName,StringComparer.Ordinal)
+                    .Select(f=>$"{f.FullName}|{f.Length}|{f.LastWriteTimeUtc.Ticks}")))),
                 PakCount = paks.Count,
                 TotalBytes = paks.Sum(fi => fi.Length),
                 LatestWriteTicks = paks.Max(fi => fi.LastWriteTimeUtc.Ticks)
@@ -4906,12 +5190,13 @@ internal static class Program
                     if (fp != null) fps[prop.Name] = fp;
                 }
             }
-            if (root["entries"] is JArray arr)
+            if (root["sourceEntries"] is JArray arr)
             {
                 entries = arr.ToObject<List<CatalogEntry>>() ?? new List<CatalogEntry>();
             }
+            else fps.Clear();
         }
-        catch { }
+        catch { fps.Clear(); entries.Clear(); }
 
         return (fps, entries);
     }
@@ -4979,6 +5264,14 @@ internal static class Program
             }
 
             var catalog = new Dictionary<string, CatalogEntry>(StringComparer.OrdinalIgnoreCase);
+            // Issue/bug is: caching only winners erased shadowed assets on removal or rescan.
+            // Solution is: keep a per-source cache and replay the original full-scan order.
+            var perSource = new Dictionary<string,Dictionary<string,CatalogEntry>>(StringComparer.OrdinalIgnoreCase);
+            Dictionary<string,CatalogEntry> Bucket(string label)
+            {
+                if (!perSource.TryGetValue(label,out var b)) perSource[label] = b = new(StringComparer.OrdinalIgnoreCase);
+                return b;
+            }
             var rawKeysById = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
             var warnings = new List<string>();
             var newFingerprints = new Dictionary<string, SourceFingerprint>(StringComparer.OrdinalIgnoreCase);
@@ -5011,7 +5304,7 @@ internal static class Program
                 {
                     if (unchangedLabels.Contains(e.SourceMod) && currentLabels.Contains(e.SourceMod))
                     {
-                        catalog[$"{e.Category}:{e.ItemId}"] = e;
+                        Bucket(e.SourceMod)[$"{e.Category}:{e.ItemId}"] = e;
                     }
                 }
             }
@@ -5069,7 +5362,8 @@ internal static class Program
                     CurrentScan.Percent = Math.Round(3.0 + (completedWeight / totalWeight) * 93.0, 1);
                 }
 
-                ScanDirectory(job.Dir, job.Label, catalog, rawKeysById, warnings, (activePak, assetsDone, assetsTotal, itemsCount) =>
+                int oldWarnings = warnings.Count;
+                ScanDirectory(job.Dir, job.Label, Bucket(job.Label), rawKeysById, warnings, (activePak, assetsDone, assetsTotal, itemsCount) =>
                 {
                     double frac = assetsTotal > 0 ? Math.Clamp((double)assetsDone / assetsTotal, 0.0, 1.0) : 0.05;
                     double pct = 3.0 + ((completedWeight + thisWeight * frac) / totalWeight) * 93.0;
@@ -5084,10 +5378,12 @@ internal static class Program
                     }
                 });
 
+                if (oldWarnings != warnings.Count) newFingerprints.Remove(job.Label);
                 completed++;
                 scannedPaks += jobPakCount;
                 completedWeight += thisWeight;
 
+                foreach (var pair in Bucket(job.Label)) catalog[pair.Key] = pair.Value;
                 lock (ScanLock)
                 {
                     CurrentScan.CompletedSources = completed;
@@ -5105,6 +5401,9 @@ internal static class Program
                 CurrentScan.Percent = 98.0;
             }
 
+            catalog.Clear();
+            foreach (var job in jobs)
+                foreach (var pair in Bucket(job.Label)) catalog[pair.Key] = pair.Value;
             var sortedEntries = catalog.Values
                 .OrderBy(e => e.Category, StringComparer.OrdinalIgnoreCase)
                 .ThenBy(e => e.ItemId, StringComparer.OrdinalIgnoreCase)
@@ -5128,12 +5427,13 @@ internal static class Program
                 totalEntries = sortedEntries.Count,
                 countsByCategory,
                 countsByMod,
+                sourceEntries = perSource.Values.SelectMany(b=>b.Values),
                 sourceFingerprints = newFingerprints,
                 warnings,
                 entries = sortedEntries
             };
 
-            File.WriteAllText(GetCatalogPath(), JsonConvert.SerializeObject(fullOutput, Formatting.Indented));
+            Mw5SaveService.StageReplace(GetCatalogPath(),Encoding.UTF8.GetBytes(JsonConvert.SerializeObject(fullOutput, Formatting.Indented)),null);
 
             var sampleEntries = BuildAuditSamples(sortedEntries, rawKeysById);
             var auditOutput = new
@@ -5493,6 +5793,7 @@ internal static class Program
     {
         Console.Write($"Scanning [{sourceMod}]... ");
         int addedOrUpdated = 0;
+        int failures = 0;
         string fallbackPak = "";
         try
         {
@@ -5504,7 +5805,7 @@ internal static class Program
 
         try
         {
-            using var provider = new DefaultFileProvider(directory, SearchOption.AllDirectories, false, new VersionContainer(EGame.GAME_UE4_26));
+            using var provider = new DefaultFileProvider(directory, SearchOption.AllDirectories, new VersionContainer(EGame.GAME_UE4_26), StringComparer.Ordinal);
             provider.Initialize();
             provider.SubmitKey(new FGuid(), new FAesKey(ZeroAesKey));
             try { provider.LoadLocalization(ELanguage.English); } catch { }
@@ -5558,8 +5859,9 @@ internal static class Program
                         addedOrUpdated++;
                     }
                 }
-                catch { }
+                catch (Exception) { failures++; }
             }
+            if (failures > 0) warnings.Add($"[{sourceMod}] {failures} assets failed to decode.");
             Console.WriteLine($"{addedOrUpdated} items");
         }
         catch (Exception ex)
@@ -5621,7 +5923,7 @@ internal static class Program
             if (mdaProps != null && loadoutProps != null) break;
             try
             {
-                using var provider = new DefaultFileProvider(dir, SearchOption.AllDirectories, false, new VersionContainer(EGame.GAME_UE4_26));
+                using var provider = new DefaultFileProvider(dir, SearchOption.AllDirectories, new VersionContainer(EGame.GAME_UE4_26), StringComparer.Ordinal);
                 provider.Initialize();
                 provider.SubmitKey(new FGuid(), new FAesKey(ZeroAesKey));
 
@@ -6217,6 +6519,7 @@ internal sealed class EngineIniOptions
 
 internal sealed class EngineIniApplyRequest
 {
+    public string Revision { get; set; } = "";
     public string Content { get; set; } = "";
     public EngineIniOptions? Options { get; set; }
 }
@@ -6510,10 +6813,10 @@ internal static class EngineIniService
                 }
                 continue;
             }
-            if (low == "allowasyncrenderthreadupdatesduringgamethreadupdates=0" || low == "r.allowasyncrenderthreadupdatesduringgamethreadupdates=0")
+            if (IsSchedulingKey(low.Split('=')[0]))
             {
-                dto.StutterTrapCount++;
-                dto.Findings.Add(new EngineIniFindingDto { Severity = "error", Category = "Stutter Trap", LineNumber = ln, LineText = clean, Message = "Disables async RenderThread updates and stalls GameThread every frame." });
+                dto.Findings.Add(new EngineIniFindingDto { Severity = "warn", Category = "Scheduling override", LineNumber = ln, LineText = clean,
+                    Message = "Explicit override. Compare against the game defaults when investigating instability." });
             }
             else if (low == "r.gtsynctype=2")
             {
@@ -6600,22 +6903,8 @@ internal static class EngineIniService
             sb.AppendLine("AudioNumBuffersToEnqueue=3");
             sb.AppendLine();
         }
-        sb.AppendLine("[/Script/Engine.GarbageCollectionSettings]");
-        sb.AppendLine("gc.AllowParallelGC=True");
-        sb.AppendLine("gc.IncrementalBeginDestroyEnabled=True");
-        sb.AppendLine("gc.MultithreadedDestructionEnabled=True");
-        sb.AppendLine("gc.TimeBetweenPurgingPendingKillObjects=60.0");
-        sb.AppendLine();
-        sb.AppendLine("[/Script/Engine.StreamingSettings]");
-        sb.AppendLine("s.AsyncLoadingThreadEnabled=True");
-        sb.AppendLine("s.AsyncLoadingUseFullTimeLimit=False");
-        sb.AppendLine("s.ForceGCAfterLevelStreamedOut=False");
-        sb.AppendLine("s.AsyncLoadingTimeLimit=15.0");
-        sb.AppendLine("s.LevelStreamingActorsUpdateTimeLimit=15.0");
-        sb.AppendLine("s.PriorityAsyncLoadingExtraTime=30.0");
-        sb.AppendLine("s.UnregisterComponentsTimeLimit=5.0");
-        sb.AppendLine($"s.IoDispatcherCacheSizeMB={ioCache}");
-        sb.AppendLine();
+        // Issue/bug is: forcing asynchronous loading and parallel destruction changes game scheduling.
+        // Solution is: leave these settings to the installed game and flag existing overrides separately.
         sb.AppendLine("[/Script/Engine.InputSettings]");
         sb.AppendLine("bEnableMouseSmoothing=False");
         sb.AppendLine("bViewAccelerationEnabled=False");
@@ -6623,10 +6912,7 @@ internal static class EngineIniService
         sb.AppendLine("[TextureStreaming]");
         sb.AppendLine("PoolSizeVRAMPercentage=70");
         sb.AppendLine();
-        sb.AppendLine("[CrashReportClient]");
-        sb.AppendLine("bAgreeToCrashUpload=False");
-        sb.AppendLine("bImplicitSend=False");
-        sb.AppendLine();
+
         sb.AppendLine("[SystemSettings]");
         sb.AppendLine("; Display and Post-Processing");
         if (opt.VsyncOff) sb.AppendLine("r.VSync=0");
@@ -6652,17 +6938,14 @@ internal static class EngineIniService
         sb.AppendLine("r.TemporalAASamples=8");
         sb.AppendLine("r.TemporalAACatmullRom=0");
         sb.AppendLine();
-        sb.AppendLine("; Fast Async Loading Without Synchronous Tab Stalls");
+        sb.AppendLine("; Shader and package cache");
         sb.AppendLine("r.CreateShadersOnLoad=0");
         sb.AppendLine("niagara.CreateShadersOnLoad=0");
         sb.AppendLine("r.ShaderPipelineCache.Enabled=1");
         sb.AppendLine("r.ShaderPipelineCache.StartupMode=1");
-        if (opt.EnablePakCache) sb.AppendLine("pakcache.CachePerPakFile=1");
+        sb.AppendLine("pakcache.CachePerPakFile=" + (opt.EnablePakCache ? "1" : "0"));
         sb.AppendLine($"s.IoDispatcherCacheSizeMB={ioCache}");
-        sb.AppendLine("s.AsyncLoadingUseFullTimeLimit=0");
-        sb.AppendLine("s.AsyncLoadingTimeLimit=15.0");
-        sb.AppendLine("s.PriorityAsyncLoadingExtraTime=30.0");
-        sb.AppendLine("s.ForceGCAfterLevelStreamedOut=0");
+
         sb.AppendLine();
         sb.AppendLine("; Texture Streaming");
         sb.AppendLine("r.TextureStreaming=1");
@@ -6674,57 +6957,111 @@ internal static class EngineIniService
         sb.AppendLine("r.Streaming.MaxTempMemoryAllowed=512");
         sb.AppendLine("r.Streaming.AmortizeCPUToGPUCopy=1");
         sb.AppendLine();
-        sb.AppendLine("; Threading and Frame Pacing");
-        sb.AppendLine("r.GTSyncType=0");
-        sb.AppendLine("r.AllowAsyncRenderThreadUpdatesDuringGamethreadUpdates=1");
-        sb.AppendLine("r.OneFrameThreadLag=1");
-        sb.AppendLine("r.FinishCurrentFrame=0");
-        sb.AppendLine("r.RHICmdBypass=0");
-        sb.AppendLine("a.ParallelAnimEvaluation=1");
-        sb.AppendLine("a.ParallelAnimUpdate=1");
-        sb.AppendLine("fx.NiagaraParallelSpawn=1");
-        sb.AppendLine("fx.NiagaraParallelUpdate=1");
-        sb.AppendLine();
-        sb.AppendLine("; Garbage Collection");
-        sb.AppendLine("gc.TimeBetweenPurgingPendingKillObjects=60");
-        sb.AppendLine("gc.IncrementalBeginDestroyEnabled=1");
-        sb.AppendLine("gc.MultithreadedDestructionEnabled=1");
-        sb.AppendLine("gc.AllowParallelGC=1");
+
         return sb.ToString().Replace("\r\n", "\n").Replace("\n", "\r\n");
     }
 
-    public static (string Path, string BackupPath, bool BackupCreated) ApplyEngineIni(string content, string iniPath)
+    // Issue/bug is: a complete template dropped unrelated sections and could overwrite a newer file.
+    // Solution is: replace only managed values in preview, bind Apply and Restore to the observed revision.
+    private const string Begin = "; Bay9 managed settings BEGIN", End = "; Bay9 managed settings END";
+    private static readonly object IniGate = new();
+    private static bool IsSchedulingKey(string key) =>
+        Regex.IsMatch(key,@"^(gc\.(AllowParallelGC|IncrementalBeginDestroyEnabled|MultithreadedDestructionEnabled|TimeBetweenPurgingPendingKillObjects)|s\.(AsyncLoading.*|ForceGCAfterLevelStreamedOut|LevelStreamingActorsUpdateTimeLimit|PriorityAsyncLoadingExtraTime|UnregisterComponentsTimeLimit)|r\.AllowAsyncRenderThreadUpdatesDuringGamethreadUpdates|a\.ParallelAnim.*|fx\.NiagaraParallel.*)$",RegexOptions.IgnoreCase);
+    public static string RevisionOf(string path) => File.Exists(path) ? Mw5SaveService.Digest(File.ReadAllBytes(path)) : "missing";
+    internal static string MergeIni(string existing,string profile)
     {
-        string dir = System.IO.Path.GetDirectoryName(iniPath) ?? "";
-        if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
-        string bakPath = iniPath + ".bay9_backup";
-        bool created = false;
-        if (File.Exists(iniPath) && !File.Exists(bakPath))
+        string section = "";
+        string Key(string line)
         {
-            File.Copy(iniPath, bakPath, overwrite: false);
-            created = true;
+            var t = line.Trim();
+            if (t.StartsWith('[') && t.EndsWith(']')) section = t;
+            int eq = t.IndexOf('=');
+            return eq <= 0 || t.StartsWith(';') || t.StartsWith('#') ? "" : section + "|" + t[..eq].Trim();
         }
-        if (File.Exists(iniPath))
+        var keys = profile.ReplaceLineEndings("\n").Split('\n').Select(Key).Where(x=>x.Length>0).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var result = new List<string>();
+        bool legacy = existing.TrimStart().StartsWith("; Bay9 v",StringComparison.Ordinal) && existing.Contains("Hardware-Tuned UE4.26 Engine.ini");
+        // Issue/bug is: unchecking an option left its old value active after a second Apply.
+        // Solution is: retire prior generated options only inside our block and retain custom section context.
+        var optional = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
         {
-            var attrs = File.GetAttributes(iniPath);
-            if ((attrs & FileAttributes.ReadOnly) != 0) File.SetAttributes(iniPath, attrs & ~FileAttributes.ReadOnly);
+            "[SystemSettings]|r.VSync", "[SystemSettings]|r.D3D11.UseAllowTearing",
+            "[SystemSettings]|r.FilmGrain", "[SystemSettings]|r.Tonemapper.GrainQuantization",
+            "[SystemSettings]|r.SceneColorFringeQuality", "[SystemSettings]|r.SceneColorFringe.Max",
+            "[SystemSettings]|r.MotionBlurQuality",
+            "[/Script/WindowsTargetPlatform.WindowsTargetSettings]|AudioCallbackBufferFrameSize",
+            "[/Script/WindowsTargetPlatform.WindowsTargetSettings]|AudioNumBuffersToEnqueue"
+        };
+        bool managed = false, found = false, emitSection = false;
+        section = "";
+        foreach (var line in existing.ReplaceLineEndings("\n").Split('\n'))
+        {
+            if (line.Trim()==Begin)
+            {
+                if (managed || found) throw new InvalidDataException("Duplicate Bay9 section.");
+                managed = found = true; section = ""; continue;
+            }
+            if (line.Trim()==End)
+            {
+                if (!managed) throw new InvalidDataException("Broken Bay9 section.");
+                managed = false; section=""; continue;
+            }
+            string key = Key(line);
+            if (keys.Contains(key) || (managed && optional.Contains(key))) continue;
+            if (key.Length>0 && (legacy || managed) && IsSchedulingKey(key[(key.LastIndexOf('|')+1)..])
+                && (section.Equals("[SystemSettings]",StringComparison.OrdinalIgnoreCase)
+                    || section.Equals("[/Script/Engine.GarbageCollectionSettings]",StringComparison.OrdinalIgnoreCase)
+                    || section.Equals("[/Script/Engine.StreamingSettings]",StringComparison.OrdinalIgnoreCase))) continue;
+            if (managed && (line.TrimStart().StartsWith(';') || string.IsNullOrWhiteSpace(line))) continue;
+            if (managed && line.TrimStart().StartsWith('[')) { emitSection = true; continue; }
+            if (managed && emitSection) { result.Add(section); emitSection = false; }
+            result.Add(line);
         }
-        string normalized = content.Replace("\r\n", "\n").Replace("\n", "\r\n");
-        File.WriteAllText(iniPath, normalized, new UTF8Encoding(false));
-        return (iniPath, bakPath, created);
+        if (managed) throw new InvalidDataException("Incomplete Bay9 section.");
+        string prefix = string.Join("\r\n",result).TrimEnd('\r','\n');
+        return (prefix.Length==0 ? "" : prefix+"\r\n\r\n")+Begin+"\r\n"+profile.TrimEnd()+"\r\n"+End+"\r\n";
     }
 
-    public static string RestoreEngineIni(string iniPath)
+    public static (string Text, string Revision) Preview(EngineIniOptions opt,HardwareProfileDto hw)
     {
-        string bakPath = iniPath + ".bay9_backup";
-        if (!File.Exists(bakPath)) throw new FileNotFoundException("No Bay9 Engine.ini backup found to restore.", bakPath);
-        if (File.Exists(iniPath))
+        var path = hw.EngineIniPath;
+        string revision = RevisionOf(path);
+        string existing = revision=="missing" ? "" : File.ReadAllText(path,new UTF8Encoding(false,true));
+        if (RevisionOf(path)!=revision) throw new IOException("Engine.ini changed. Refresh preview.");
+        return (MergeIni(existing,GenerateEngineIni(opt,hw)),revision);
+    }
+
+    private static void CheckIni(string path,string revision)
+    {
+        if (Mw5SaveService.IsMw5Running()) throw new IOException("Close MW5 first.");
+        if (RevisionOf(path)!=revision) throw new IOException("Engine.ini changed. Refresh the preview.");
+        if (File.Exists(path) && (File.GetAttributes(path) & (FileAttributes.ReadOnly|FileAttributes.ReparsePoint))!=0)
+            throw new IOException("Read-only or linked Engine.ini. No changes made.");
+    }
+    public static (string Path, string BackupPath, bool BackupCreated) ApplyEngineIni(string content,string iniPath,string revision)
+    {
+        lock (IniGate)
         {
-            var attrs = File.GetAttributes(iniPath);
-            if ((attrs & FileAttributes.ReadOnly) != 0) File.SetAttributes(iniPath, attrs & ~FileAttributes.ReadOnly);
+            CheckIni(iniPath,revision);
+            if (string.IsNullOrWhiteSpace(content) || content.Contains('\0')) throw new InvalidDataException("Empty or invalid preview.");
+            Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(iniPath))!);
+            string bak = iniPath+".bay9_backup";
+            bool created = revision!="missing" && !File.Exists(bak);
+            if (created) Mw5SaveService.StageReplace(bak,File.ReadAllBytes(iniPath),null,true);
+            Mw5SaveService.StageReplace(iniPath, Encoding.UTF8.GetBytes(content.ReplaceLineEndings("\r\n")),
+                revision=="missing" ? null : revision, revision=="missing");
+            return (iniPath,File.Exists(bak)?bak:"",created);
         }
-        File.Copy(bakPath, iniPath, overwrite: true);
-        return iniPath;
+    }
+    public static string RestoreEngineIni(string iniPath,string revision)
+    {
+        lock (IniGate)
+        {
+            CheckIni(iniPath,revision);
+            byte[] b = File.ReadAllBytes(iniPath+".bay9_backup");
+            Mw5SaveService.StageReplace(iniPath,b,revision=="missing"?null:revision,revision=="missing");
+            return iniPath;
+        }
     }
 }
 
@@ -8300,6 +8637,7 @@ internal sealed class Bay9OverlayForm : System.Windows.Forms.Form
 
 internal sealed class ModConflictScanRequest
 {
+    public string Revision { get; set; } = "";
     public string GameDir { get; set; } = "";
     public string ModsDir { get; set; } = "";
     public string ExtraModsDir { get; set; } = "";
@@ -8314,6 +8652,7 @@ internal sealed class ModlistEditItem
 
 internal sealed class ModlistApplyRequest
 {
+    public string Revision { get; set; } = "";
     public string ModsDir { get; set; } = "";
     public string ExtraModsDir { get; set; } = "";
     public string Action { get; set; } = "update_mods"; // prune_ghosts, materialize_defaults, update_mods
@@ -8487,6 +8826,7 @@ internal static class ModConflictService
         string backupPath = modlistPath + ".bay9_backup";
         bool hasModlist = File.Exists(modlistPath);
         JObject modlistJson = new();
+        string revision = EngineIniService.RevisionOf(modlistPath);
         JObject modStatus = new();
         if (hasModlist)
         {
@@ -8568,8 +8908,10 @@ internal static class ModConflictService
                 }
             }
 
-            int effectiveOrder = modlistOrder > 0 ? modlistOrder : authorOrder;
-            bool implicitZero = enabled && inModlist && modlistOrder == 0 && authorOrder > 0;
+            int effectiveOrder = obj?["defaultLoadOrder"] != null ? modlistOrder : authorOrder;
+            // Issue/bug is: an explicit zero priority was mistakenly eligible for bulk replacement.
+            // Solution is: only materialize absent priorities on enabled mods, both in preview and on disk.
+            bool implicitZero = enabled && inModlist && obj?["defaultLoadOrder"] == null && authorOrder > 0;
 
             var dto = new ModConflictEntryDto
             {
@@ -8593,7 +8935,7 @@ internal static class ModConflictService
                 var set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 try
                 {
-                    using var provider = new DefaultFileProvider(folderPath, SearchOption.AllDirectories, false, new VersionContainer(EGame.GAME_UE4_26));
+                    using var provider = new DefaultFileProvider(folderPath, SearchOption.AllDirectories, new VersionContainer(EGame.GAME_UE4_26), StringComparer.Ordinal);
                     provider.Initialize();
                     provider.SubmitKey(new FGuid(), new FAesKey(ZeroAesKey));
                     foreach (string k in provider.Files.Keys)
@@ -8617,6 +8959,7 @@ internal static class ModConflictService
                 }
                 if (string.IsNullOrWhiteSpace(dto.ScanError) && !string.IsNullOrWhiteSpace(scanError))
                     dto.ScanError = scanError;
+                    if (set.Count==0 && string.IsNullOrEmpty(dto.ScanError)) dto.ScanError="No .uasset index was returned.";
                 dto.AssetCount = set.Count;
                 modAssets[key] = set;
             }
@@ -8792,15 +9135,19 @@ internal static class ModConflictService
         if (hygiene.GhostEntries.Count > 0)
             hygiene.Findings.Add($"{hygiene.GhostEntries.Count} ghost entry(s) in modlist.json point to deleted mod folders.");
         if (hygiene.ImplicitZeroMods.Count > 0)
-            hygiene.Findings.Add($"{hygiene.ImplicitZeroMods.Count} enabled mod(s) sit at defaultLoadOrder 0 in modlist.json despite non-zero author defaults.");
+            hygiene.Findings.Add($"{hygiene.ImplicitZeroMods.Count} enabled mod(s) have no explicit priority and can use their author defaults.");
         if (hygiene.ShadowedMods.Count > 0)
             hygiene.Findings.Add($"{hygiene.ShadowedMods.Count} enabled mod(s) have 100% of their conflicting assets overridden by higher-priority mods.");
         if (hygiene.ModOptionsBelowYaml)
             hygiene.Findings.Add($"ModOptions (priority {hygiene.ModOptionsOrder}) loads below YetAnotherMechlab (priority {hygiene.YamlOrder}).");
         if (hygiene.UnregisteredFolders.Count > 0)
             hygiene.Findings.Add($"{hygiene.UnregisteredFolders.Count} mod folder(s) on disk are not listed in modlist.json.");
+        var failures = entries.Values.Count(m=>!string.IsNullOrEmpty(m.ScanError));
+        if (failures>0) hygiene.Findings.Add($"Partial scan: {failures} mod(s) could not be fully indexed.");
+        if (entries.Values.Any(m=>m.OverriddenBy.Any(p=>p.OtherEffectiveOrder==m.EffectiveOrder)))
+            hygiene.Findings.Add("Equal priority collisions: alphabetical order is an estimate. Verify in game.");
         if (hygiene.Findings.Count == 0)
-            hygiene.Findings.Add("modlist.json hygiene is clean: zero ghost entries, zero implicit-zero drift, and valid framework ordering.");
+            hygiene.Findings.Add("modlist.json hygiene is clean: zero ghost entries, no missing priorities, and valid framework ordering.");
 
         var sortedMods = entries.Values
             .OrderByDescending(m => m.Enabled)
@@ -8810,6 +9157,7 @@ internal static class ModConflictService
 
         return new
         {
+            revision,
             ok = true,
             modsDir,
             modlistPath,
@@ -8843,17 +9191,16 @@ internal static class ModConflictService
             return new { ok = false, error = "modlist.json not found in " + modsDir };
         }
 
+        // Issue/bug is: a scan could become stale while edits were being reviewed.
+        // Solution is: reject changed modlists before backup and staged replacement.
+        if (EngineIniService.RevisionOf(modlistPath)!=req.Revision) return new { ok=false, error="Mod list changed. Scan again." };
         string backupPath = modlistPath + ".bay9_backup";
         bool backupCreated = false;
-        if (!File.Exists(backupPath))
-        {
-            File.Copy(modlistPath, backupPath, overwrite: false);
-            backupCreated = true;
-        }
-
         var root = JObject.Parse(File.ReadAllText(modlistPath, Encoding.UTF8));
-        var modStatus = root["modStatus"] as JObject ?? new JObject();
-        root["modStatus"] = modStatus;
+        // Issue/bug is: assigning a parented token back to its root can detach the edit target.
+        // Solution is: mutate the attached object directly and reject unsupported schemas.
+        if (root["modStatus"] is not JObject modStatus)
+            throw new InvalidDataException("Invalid modStatus. Original preserved.");
         int changed = 0;
 
         // Issue/bug is: Prune Ghosts and Materialize Defaults only checked ModsDir and could misclassify Steam Workshop mods in ExtraModsDir as ghosts.
@@ -8883,8 +9230,7 @@ internal static class ModConflictService
             foreach (var prop in modStatus.Properties())
             {
                 if (prop.Value is not JObject obj) continue;
-                int curOrder = obj["defaultLoadOrder"]?.Value<int>() ?? 0;
-                if (curOrder != 0) continue;
+                if (obj["defaultLoadOrder"] != null || obj["bEnabled"]?.Value<bool>() != true) continue;
                 string? folder = FindModFolder(prop.Name);
                 if (folder == null) continue;
                 string mjPath = Path.Combine(folder, "mod.json");
@@ -8925,18 +9271,17 @@ internal static class ModConflictService
             }
         }
 
-        // Issue/bug is: if File.Move threw during an atomic modlist.json write, an orphaned .bay9_tmp file could remain in ModsDir.
-        // Solution is: wrap the temp write and atomic move in a try/finally block that always deletes any leftover .bay9_tmp file.
-        string tmpPath = modlistPath + ".bay9_tmp";
-        try
+        if (changed == 0) return new { ok = false, error = "No applicable modlist changes." };
+        // Issue/bug is: rejected or empty updates could still create a first backup.
+        // Solution is: stage an exact snapshot only for a valid change on the reviewed revision.
+        if (!File.Exists(backupPath))
         {
-            File.WriteAllText(tmpPath, root.ToString(Formatting.Indented) + Environment.NewLine, new UTF8Encoding(false));
-            File.Move(tmpPath, modlistPath, overwrite: true);
+            byte[] snapshot = File.ReadAllBytes(modlistPath);
+            if (Mw5SaveService.Digest(snapshot) != req.Revision) return new { ok=false, error="Mod list changed. Scan again." };
+            Mw5SaveService.StageReplace(backupPath,snapshot,null,true);
+            backupCreated = true;
         }
-        finally
-        {
-            try { if (File.Exists(tmpPath)) File.Delete(tmpPath); } catch { }
-        }
+        Mw5SaveService.StageReplace(modlistPath,Encoding.UTF8.GetBytes(root.ToString(Formatting.Indented)+Environment.NewLine),req.Revision);
 
         return new
         {
@@ -8973,7 +9318,10 @@ internal static class ModConflictService
         {
             return new { ok = false, error = "No modlist.json.bay9_backup found." };
         }
-        File.Copy(backupPath, modlistPath, overwrite: true);
+        var restoreBytes = File.ReadAllBytes(backupPath);
+        if (JObject.Parse(Encoding.UTF8.GetString(restoreBytes).TrimStart((char)0xfeff))["modStatus"] is not JObject)
+            throw new InvalidDataException("Invalid mod backup.");
+        Mw5SaveService.StageReplace(modlistPath,restoreBytes,req.Revision);
         return new { ok = true, restoredPath = modlistPath };
     }
 
@@ -9175,17 +9523,18 @@ internal static class PortraitThumbnailService
             return null;
 
         string key = $"{id}|{sourceMod}|{texturePath}|{assetPath}";
-        if (Cache.TryGetValue(key, out var cached)) return cached.Length > 0 ? cached : null;
+
 
         lock (RenderLock)
         {
-            if (Cache.TryGetValue(key, out cached)) return cached.Length > 0 ? cached : null;
+
 
             byte[]? png = null;
             try
             {
                 var (effGame, effMods, effExtra) = ResolveEffectiveRoots(gameDir, modsDir, extraModsDir);
                 EnsureDirectoryIndex(effGame, effMods, effExtra);
+                if (Cache.TryGetValue(key, out var cached)) return cached.Length > 0 ? cached : null;
                 var targetPaths = BuildCandidateTexturePaths(id, texturePath, assetPath);
 
                 // First check priority-ordered directories whose cached index contains a matching portrait or texture key
@@ -9206,7 +9555,7 @@ internal static class PortraitThumbnailService
                     if (!string.IsNullOrWhiteSpace(effExtra)) extraDirs.Add(Path.Combine(effExtra.Trim().Trim('"'), sourceMod));
                     foreach (string d in extraDirs)
                     {
-                        if (!Directory.Exists(d)) continue;
+                        if (!Directory.Exists(d) || !_dirIndex.Any(e=>e.Dir.Equals(Path.GetFullPath(d),StringComparison.OrdinalIgnoreCase))) continue;
                         png = TryDecodeDirectFromDirectory(d, targetPaths);
                         if (png != null && png.Length > 0) break;
                     }
@@ -9402,6 +9751,10 @@ internal static class PortraitThumbnailService
     private static void EnsureDirectoryIndex(string gameDir, string modsDir, string extraModsDir)
     {
         string rootKey = $"{gameDir.Trim()}|{modsDir.Trim()}|{extraModsDir.Trim()}";
+        // Issue/bug is: edits to modlist.json left previous thumbnails in memory.
+        // Solution is: refresh the priority index before returning a cached image.
+        var listPath = Path.Combine(ResolveModsDir(gameDir,modsDir),"modlist.json");
+        rootKey += "|" + File.GetLastWriteTimeUtc(listPath).Ticks;
         if (_indexedRootKey.Equals(rootKey, StringComparison.OrdinalIgnoreCase) && _dirIndex.Count > 0) return;
 
         Cache.Clear();
@@ -9416,7 +9769,7 @@ internal static class PortraitThumbnailService
                 bool isPortraitMod = folderName.Contains("portrait", StringComparison.OrdinalIgnoreCase)
                     || folderName.Contains("pilot", StringComparison.OrdinalIgnoreCase);
 
-                using var provider = new DefaultFileProvider(dir, SearchOption.AllDirectories, false, new VersionContainer(EGame.GAME_UE4_26));
+                using var provider = new DefaultFileProvider(dir, SearchOption.AllDirectories, new VersionContainer(EGame.GAME_UE4_26), StringComparer.Ordinal);
                 provider.Initialize();
                 provider.SubmitKey(new FGuid(), new FAesKey(new byte[32]));
                 var keys = provider.Files.Keys
@@ -9440,12 +9793,14 @@ internal static class PortraitThumbnailService
     {
         var dirs = new List<string>();
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var disabled = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         void AddDir(string? d)
         {
             if (string.IsNullOrWhiteSpace(d)) return;
             try
             {
                 string full = Path.GetFullPath(d.Trim().Trim('"'));
+                if (disabled.Contains(Path.GetFileName(full))) return;
                 if (Directory.Exists(full) && seen.Add(full)) dirs.Add(full);
             }
             catch { }
@@ -9472,11 +9827,24 @@ internal static class PortraitThumbnailService
                             ord++;
                             if (!IsSafeFolderKey(prop.Name)) continue;
                             if (prop.Value is not JObject mo) continue;
-                            if (!(mo["bEnabled"]?.Value<bool>() ?? false)) continue;
-                            double prio = mo["dLoadOrder"]?.Value<double>() ?? 0.0;
+                            // Issue/bug is: portrait priority used a different key and rediscovered disabled mods.
+                            // Solution is: use the modlist priority including explicit zero and exclude disabled entries.
+                            if (!(mo["bEnabled"]?.Value<bool>() ?? false)) { disabled.Add(prop.Name); continue; }
+                            double prio = mo["defaultLoadOrder"]?.Value<double>() ?? 0.0;
+                            if (mo["defaultLoadOrder"] == null)
+                            {
+                                foreach (var dir in new[] {normMods,extraModsDir}.Where(d=>!string.IsNullOrWhiteSpace(d)))
+                                {
+                                    string info = Path.Combine(dir,prop.Name,"mod.json");
+                                    if (!File.Exists(info)) continue;
+                                    try { prio = JObject.Parse(File.ReadAllText(info))["defaultLoadOrder"]?.Value<double>() ?? 0; }
+                                    catch (JsonException) { prio=0; }
+                                    break;
+                                }
+                            }
                             ranked.Add((prop.Name, prio, ord));
                         }
-                        foreach (var item in ranked.OrderByDescending(x => x.Prio).ThenByDescending(x => x.Ord))
+                        foreach (var item in ranked.OrderByDescending(x => x.Prio).ThenByDescending(x => x.Key,StringComparer.OrdinalIgnoreCase))
                         {
                             string cand1 = Path.Combine(normMods, item.Key);
                             if (Directory.Exists(cand1)) AddDir(cand1);
@@ -9588,7 +9956,7 @@ internal static class PortraitThumbnailService
         try
         {
             if (!Directory.EnumerateFiles(directory, "*.pak", SearchOption.AllDirectories).Any()) return null;
-            using var provider = new DefaultFileProvider(directory, SearchOption.AllDirectories, false, new VersionContainer(EGame.GAME_UE4_26));
+            using var provider = new DefaultFileProvider(directory, SearchOption.AllDirectories, new VersionContainer(EGame.GAME_UE4_26), StringComparer.Ordinal);
             provider.Initialize();
             provider.SubmitKey(new FGuid(), new FAesKey(new byte[32]));
             string? matchedKey = FindMatchingKey(provider.Files.Keys.Where(k => k.EndsWith(".uasset", StringComparison.OrdinalIgnoreCase)), targetPaths);
@@ -9602,7 +9970,7 @@ internal static class PortraitThumbnailService
     {
         try
         {
-            using var provider = new DefaultFileProvider(directory, SearchOption.AllDirectories, false, new VersionContainer(EGame.GAME_UE4_26));
+            using var provider = new DefaultFileProvider(directory, SearchOption.AllDirectories, new VersionContainer(EGame.GAME_UE4_26), StringComparer.Ordinal);
             provider.Initialize();
             provider.SubmitKey(new FGuid(), new FAesKey(new byte[32]));
             return LoadAndDecodePackage(provider, matchedKey, directory, allowCrossDirLookup: true);
@@ -9664,7 +10032,7 @@ internal static class PortraitThumbnailService
                     if (crossKey == null) continue;
                     try
                     {
-                        using var crossProv = new DefaultFileProvider(entry.Dir, SearchOption.AllDirectories, false, new VersionContainer(EGame.GAME_UE4_26));
+                        using var crossProv = new DefaultFileProvider(entry.Dir, SearchOption.AllDirectories, new VersionContainer(EGame.GAME_UE4_26), StringComparer.Ordinal);
                         crossProv.Initialize();
                         crossProv.SubmitKey(new FGuid(), new FAesKey(new byte[32]));
                         byte[]? crossPng = LoadAndDecodePackage(crossProv, crossKey, entry.Dir, allowCrossDirLookup: false);
@@ -10336,6 +10704,7 @@ internal static class PilotMetadataService
             map[incoming.Id] = incoming;
             return;
         }
+        if (!string.Equals(existing.SourceMod,incoming.SourceMod,StringComparison.OrdinalIgnoreCase)) return;
         if ((string.IsNullOrWhiteSpace(existing.DisplayName) || existing.DisplayName.Equals(existing.Id, StringComparison.OrdinalIgnoreCase))
             && !string.IsNullOrWhiteSpace(incoming.DisplayName))
             existing.DisplayName = incoming.DisplayName;
@@ -10356,6 +10725,7 @@ internal static class PilotMetadataService
             map[incoming.Tag] = incoming;
             return;
         }
+        if (!string.Equals(existing.SourceMod,incoming.SourceMod,StringComparison.OrdinalIgnoreCase)) return;
         if (string.IsNullOrWhiteSpace(existing.DisplayName) && !string.IsNullOrWhiteSpace(incoming.DisplayName))
             existing.DisplayName = incoming.DisplayName;
         if (string.IsNullOrWhiteSpace(existing.Description) && !string.IsNullOrWhiteSpace(incoming.Description))
@@ -10372,14 +10742,20 @@ internal static class PilotMetadataService
         lock (CacheLock)
         {
             var (effGame, effMods, effExtra) = PortraitThumbnailService.ResolveEffectiveRoots(gameDir, modsDir, extraModsDir);
-            string rootKey = $"{effGame}|{effMods}|{effExtra}";
+            // Issue/bug is: reusing paths hid updated pilot packs and changed load order.
+            // Solution is: include pack identities, write times and ordered directories in the cache key.
+            var dirs = PortraitThumbnailService.BuildPrioritySearchDirs(effGame, effMods, effExtra);
+            string stamp = string.Join("|",dirs.SelectMany(d=>Directory.EnumerateFiles(d,"*.pak",new EnumerationOptions { RecurseSubdirectories=true, IgnoreInaccessible=true }))
+                .Select(f=>new FileInfo(f)).Select(f=>$"{f.FullName}:{f.Length}:{f.LastWriteTimeUtc.Ticks}"));
+            string rootKey = $"{effGame}|{effMods}|{effExtra}|{stamp}";
             if (!forceRefresh && _cachedPayload != null && _cachedRootKey.Equals(rootKey, StringComparison.OrdinalIgnoreCase))
                 return _cachedPayload;
 
-            var dirs = PortraitThumbnailService.BuildPrioritySearchDirs(effGame, effMods, effExtra);
+
             var traitsById = new Dictionary<string, TraitMeta>(StringComparer.OrdinalIgnoreCase);
             var quirksByTag = new Dictionary<string, QuirkMeta>(StringComparer.OrdinalIgnoreCase);
 
+            int failedSources = 0, failedAssets = 0;
             foreach (string dir in dirs)
             {
                 try
@@ -10389,7 +10765,7 @@ internal static class PilotMetadataService
                     bool isPilotMod = packName.Contains("pilot", StringComparison.OrdinalIgnoreCase)
                         || Path.GetFileName(dir.TrimEnd('\\', '/')).Contains("pilot", StringComparison.OrdinalIgnoreCase);
 
-                    using var provider = new DefaultFileProvider(dir, SearchOption.AllDirectories, false, new VersionContainer(EGame.GAME_UE4_26));
+                    using var provider = new DefaultFileProvider(dir, SearchOption.AllDirectories, new VersionContainer(EGame.GAME_UE4_26), StringComparer.Ordinal);
                     provider.Initialize();
                     provider.SubmitKey(new FGuid(), new FAesKey(new byte[32]));
 
@@ -10519,14 +10895,15 @@ internal static class PilotMetadataService
                                 }
                             }
                         }
-                        catch { }
+                        catch { failedAssets++; }
                     }
                 }
-                catch { }
+                catch { failedSources++; }
             }
 
             _cachedPayload = new
             {
+                failedSources, failedAssets,
                 traits = traitsById.Values.Select(t => new { id = t.Id, displayName = t.DisplayName, description = t.Description, stats = t.Stats, sourceMod = t.SourceMod }).ToList(),
                 quirks = quirksByTag.Values.Select(q => new { tag = q.Tag, displayName = q.DisplayName, description = q.Description, stats = q.Stats, sourceMod = q.SourceMod }).ToList()
             };
