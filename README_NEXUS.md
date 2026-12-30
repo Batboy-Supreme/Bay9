@@ -2,12 +2,12 @@
 
 **Author:** Batboy Supreme
 **Copyright:** Copyright (c) 2026 Batboy Supreme
-**Version** 1.3.0 (private candidate for Windows testing)
+**Version** 1.3.0
 **License:** MIT
 **Platform:** Windows 10 / 11 (x64, standalone single-file `Bay9.exe`, .NET 11, offline, zero external runtime dependencies)
 **Nexus Mods:** https://www.nexusmods.com/mechwarrior5mercenaries/mods/1692
 **GitHub:** https://github.com/Batboy-Supreme/Bay9
-**Target configurations, pending live validation:** MechWarrior 5: Mercenaries (Steam, Epic Games, GOG, Xbox/Game Pass, and custom installs), Base Game + DLC 1 through DLC 9 (Heroes of the Inner Sphere, Kestrel Lancers, Call to Arms, Rise of Rasalhague, The Dragon's Gambit, Solaris Showdown, Shadow of Kerensky, Chaos Reign, Ashes & Ascension), YAML, YAW / YAW-CE, YAEC, Zatara, ZuluEquipment, PilotOverhaul - Eternal, Mech Delivery, and custom mod load orders.
+**Target configurations (compatibility depends on your installed versions and load order):** MechWarrior 5: Mercenaries (Steam, Epic Games, GOG, Xbox/Game Pass, and custom installs), Base Game + DLC 1 through DLC 9 (Heroes of the Inner Sphere, Kestrel Lancers, Call to Arms, Rise of Rasalhague, The Dragon's Gambit, Solaris Showdown, Shadow of Kerensky, Chaos Reign, Ashes & Ascension), YAML, YAW / YAW-CE, YAEC, Zatara, ZuluEquipment, PilotOverhaul - Eternal, Mech Delivery, and custom mod load orders.
 
 ## Overview
 
@@ -54,14 +54,22 @@ Traditional MechWarrior 5 save editors depend on static vanilla item lists and m
 
 ## Installation and Usage
 
-1. Build from source below. Extract the ZIP into its own folder and keep production v1.2.0 separate.
-2. Launch the built Bay9.exe from nexus_release. Use disposable copies during candidate testing.
+1. If you have Bay9.exe, place it in its own folder. For the source ZIP, extract it first and follow Building from Source below.
+2. Launch Bay9.exe. Keep a separate copy of your campaign before editing.
 3. In Step 1 (Platform & Scan), confirm your MW5 install and Mods directory and run Full Scan once. Use Smart Delta Scan after adding or updating mods.
-4. Close MW5, select a test save, make a change and write it. Reload in Bay9 and MW5. Resolve any cloud conflict only after checking which copy is current.
+4. Close MW5, select a copy of your save, make a change and use Save (With Backup). Reload in Bay9 and MW5. Resolve any cloud conflict only after checking which copy is current.
 
 ## Building from Source
 
-Run build.bat in Windows Command Prompt with the .NET 11 SDK. The self-contained Windows x64 executable and its SHA-256 are produced locally. No publication or tag is required. The optional sync tool sends individual commits and cannot undo partial remote changes.
+Run build.bat in Windows Command Prompt with the .NET 11 SDK. The script builds nexus_release\Bay9.exe and prints its SHA-256. No GitHub account or tag is needed to build or run the app.
+
+### Maintainer sync
+
+The standalone source package includes sync.bat for maintainers. It uses Windows Command Prompt, curl.exe, fc.exe and certutil.exe. It uploads only the seven project files listed at startup. It never uploads itself, a ZIP or an executable. The script copies README_NEXUS.md to README.md before uploading. Supply a token with repository contents read and write access through GITHUB_TOKEN, GH_TOKEN or your existing local Bay9 token file. Keep credentials outside the project.
+
+A sync skips identical files. Changed files are committed individually, so earlier commits can remain after an interruption. Inspect the reported commit before distributing a build. Leave the optional tag blank for a source-only sync. The script verifies the seven files at a single commit before processing a tag.
+
+An absent tag can be created. A matching lightweight tag needs no update. A different lightweight tag requires a separate typed confirmation after both commit IDs are shown. Decline if the tag has already been distributed, including outside GitHub. Use a new version instead. The script refuses annotated tags and moves associated with a published GitHub release. Avoid concurrent updates. The final recheck and the GitHub write are separate requests. A failure after sending a request requires checking GitHub before another attempt.
 
 ## Third-Party Libraries
 
@@ -71,12 +79,13 @@ Run build.bat in Windows Command Prompt with the .NET 11 SDK. The self-contained
 ## Changelog
 
 ### v1.3.0
-- Validate MW5 property streams and candidate bytes, including nested portrait sizes, pilot counts and mech wrapper sizes. Unsupported schemas can block writes. Retain a separate original until in-game checks pass.
+- Skip identical source files during maintainer sync. Verify the target commit and require separate approval to move an eligible tag.
+- Validate MW5 property streams and proposed edits, including nested portrait sizes, pilot counts and mech wrapper sizes. Unsupported schemas can block writes. Retain a separate original until in-game checks pass.
 - Bind writes to a loaded revision and serialize changes. Reject stale edits. Check restored data before replacement and show campaign registration failures.
 - Patch cash in place for unchanged stacks. Keep stable gear stack identifiers, reject invalid kit quantities and skip unknown items when a catalog is loaded. With no catalog, unverified imports require confirmation.
 - Remove forced parallel destruction and async loading from new profiles. Existing hardware-tuned Bay9 files may lose prior scheduling overrides. Unchecking a generated option removes it from the managed block. Review the merged preview before applying.
 - Cache assets by source for incremental scans. Treat equal priorities as estimates. Report unreadable indexes and use defaultLoadOrder for portraits. Upgrade CUE4Parse to 1.2.2.
-- Windows acceptance remains open for game loading, YAML gear, Pilot Overhaul effects and skill curves, actual package precedence, tuning stability, overlay and sync behavior.
+- Check the installed mods for exact Pilot Overhaul effects and skill curves. Engine.ini tuning cannot guarantee stability with every mod combination.
 - Added Step 4 Per-Asset Mod Load-Order Conflict Inspector: expanded workspace reading `modlist.json`, `mod.json`, and enabled `.pak` `.uasset` indices via `CUE4Parse` with a 4-tile conflict summary strip, directional LOSES TO / WINS OVER priority cards, categorized Affected Assets pills, inline asset filtering, and Copy Paths.
 - Added `modlist.json` Hygiene Check and Safe Editor: detects ghost entries, unregistered mod folders, missing priorities, 100% shadowed mods, and `ModOptions` vs `YetAnotherMechlab` ordering, with one-click Prune Ghosts, Materialize Author Defaults, per-mod Enable/Priority editing, and automatic `modlist.json.bay9_backup` + Restore.
 - Added Owned DLC 1-9 Filter bar with one-click Auto-Detect Installed DLCs, syncing across the Mission Progression Flowchart, Deadline Alerts, and Live In-Game Tactical Navigator Overlay.
